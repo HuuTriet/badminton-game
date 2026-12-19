@@ -1,0 +1,77 @@
+class_name ImpactVFX
+extends Node3D
+
+# Lightweight procedural 3D impact burst (expanding shockwave ring + radial spark streaks).
+var _age: float = 0.0
+var _duration: float = 0.28
+var _ring: MeshInstance3D
+var _ring_mat: StandardMaterial3D
+var _sparks: Array[MeshInstance3D] = []
+var _spark_dirs: Array[Vector3] = []
+var _spark_mat: StandardMaterial3D
+var _max_scale: float = 1.6
+
+
+static func spawn(parent: Node, pos: Vector3, color: Color, heavy: bool = false) -> void:
+	var fx := ImpactVFX.new()
+	fx.position = pos
+	fx._duration = 0.34 if heavy else 0.22
+	fx._max_scale = 2.4 if heavy else 1.25
+	parent.add_child(fx)
+	fx._build(color, heavy)
+
+
+func _build(color: Color, heavy: bool) -> void:
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.22
+	torus.outer_radius = 0.30
+	torus.rings = 20
+	_ring_mat = StandardMaterial3D.new()
+	_ring_mat.albedo_color = color
+	_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_ring = MeshInstance3D.new()
+	_ring.mesh = torus
+	_ring.material_override = _ring_mat
+	_ring.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+	_ring.scale = Vector3.ONE * 0.25
+	add_child(_ring)
+
+	_spark_mat = StandardMaterial3D.new()
+	_spark_mat.albedo_color = color.lerp(Color.WHITE, 0.35)
+	_spark_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var count := 10 if heavy else 6
+	var spark_mesh := BoxMesh.new()
+	spark_mesh.size = Vector3(0.055 if heavy else 0.04, 0.055 if heavy else 0.04, 0.36 if heavy else 0.22)
+	for i: int in range(count):
+		var ang := (float(i) / float(count)) * TAU + randf_range(-0.2, 0.2)
+		var elev := randf_range(-0.45, 0.65)
+		var dir := Vector3(cos(ang) * cos(elev), sin(elev), sin(ang) * cos(elev)).normalized()
+		var inst := MeshInstance3D.new()
+		inst.mesh = spark_mesh
+		inst.material_override = _spark_mat
+		inst.look_at_from_position(dir * 0.15, dir * 1.5, Vector3.UP)
+		add_child(inst)
+		_sparks.append(inst)
+		_spark_dirs.append(dir)
+
+
+func _process(delta: float) -> void:
+	_age += delta
+	var t := clampf(_age / _duration, 0.0, 1.0)
+	if t >= 1.0:
+		queue_free()
+		return
+
+	var ease_out := 1.0 - pow(1.0 - t, 3.0)
+	var alpha := 1.0 - t
+	_ring.scale = Vector3.ONE * lerpf(0.25, _max_scale, ease_out)
+	_ring_mat.albedo_color.a = alpha * 0.9
+	_spark_mat.albedo_color.a = alpha
+
+	for i: int in range(_sparks.size()):
+		var dist := lerpf(0.18, _max_scale * 0.85, ease_out)
+		_sparks[i].position = _spark_dirs[i] * dist
+		_sparks[i].scale = Vector3(1.0 - t * 0.6, 1.0 - t * 0.6, 1.0 - t * 0.5)

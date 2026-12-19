@@ -1,0 +1,23 @@
+FROM ubuntu:24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV GODOT_VERSION=4.8-stable
+RUN curl -fsSL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -o /tmp/godot.zip \
+    && unzip -q /tmp/godot.zip -d /usr/local/bin \
+    && mv /usr/local/bin/Godot_v${GODOT_VERSION}_linux.x86_64 /usr/local/bin/godot \
+    && chmod +x /usr/local/bin/godot \
+    && rm -f /tmp/godot.zip
+
+WORKDIR /srv/badminton
+COPY infra/docker/server_project.godot /srv/badminton/project.godot
+COPY data/ /srv/badminton/data/
+COPY src/data/ /srv/badminton/src/data/
+COPY src/sim/ /srv/badminton/src/sim/
+COPY src/server/ /srv/badminton/src/server/
+
+RUN godot --headless --path /srv/badminton --import || true
+
+EXPOSE 7778/udp
+ENTRYPOINT ["godot", "--headless", "--path", "/srv/badminton", "-s", "res://src/server/dedicated_server.gd"]

@@ -1,0 +1,46 @@
+class_name InputFrame
+extends RefCounted
+
+# Minimal 3D Behind-Court Badminton input payload with live directional court aim!
+const ACTION_CLEAR: int = 1 << 0   # LMB / J (ground = Clear, mid-air = Jump Smash!)
+const ACTION_DROP: int = 1 << 1    # RMB / K (ground = Drop, mid-air = Jump Drop Slice!)
+const ACTION_SMASH: int = 1 << 2   # Bot / Mobile 1-tap Jump Smash shortcut
+const ACTION_JUMP: int = 1 << 3    # Space = pure athletic Jump ONLY (click LMB/RMB in mid-air to strike!)
+
+var tick: int = 0
+var move_xz: Vector2 = Vector2.ZERO
+var aim_world: Vector2 = Vector2(0.0, -4.0)
+var has_aim: bool = false
+var action_bits: int = 0
+
+
+func has_action(flag: int) -> bool:
+	return (action_bits & flag) != 0
+
+
+func clear_edges() -> void:
+	action_bits &= ~(ACTION_CLEAR | ACTION_DROP | ACTION_SMASH | ACTION_JUMP)
+
+
+func to_bytes() -> PackedByteArray:
+	var buf := StreamPeerBuffer.new()
+	buf.put_32(tick)
+	buf.put_float(move_xz.x)
+	buf.put_float(move_xz.y)
+	buf.put_float(aim_world.x)
+	buf.put_float(aim_world.y)
+	buf.put_u8(1 if has_aim else 0)
+	buf.put_u16(action_bits)
+	return buf.data_array
+
+
+static func from_bytes(raw: PackedByteArray) -> InputFrame:
+	var f := InputFrame.new()
+	var buf := StreamPeerBuffer.new()
+	buf.data_array = raw
+	f.tick = buf.get_32()
+	f.move_xz = Vector2(buf.get_float(), buf.get_float())
+	f.aim_world = Vector2(buf.get_float(), buf.get_float())
+	f.has_aim = buf.get_u8() != 0
+	f.action_bits = buf.get_u16()
+	return f

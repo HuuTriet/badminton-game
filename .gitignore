@@ -1,0 +1,17 @@
+# Godot 4 cache & local editor artifacts
+.godot/
+*.translation
+export_presets.cfg
+
+# Python & backend caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Environment overrides & OS junk
+.env
+.DS_Store
+Thumbs.db
+*.log

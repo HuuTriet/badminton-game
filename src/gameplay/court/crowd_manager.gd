@@ -1,0 +1,718 @@
+class_name CrowdManager
+extends Node3D
+
+# Lively, GPU-instanced Chibi Spectator Stadium System (~175 animated outlined chibi fans!):
+# - Packs all 4 tiers of back + left + right bleachers, sidelines, benches & referee chair
+# - Gaze-tracks the live shuttlecock, bobs & claps during rallies, leaps wildly on Smashes,
+#   rolls a Mexican Stadium Wave + comic confetti burst on every point scored!
+
+const CROWD_SHADER: Shader = preload("res://assets/shaders/crowd_chibi_toon.gdshader")
+const INK_OUTLINE_SHADER: Shader = preload("res://assets/shaders/ink_outline.gdshader")
+
+const SKIN_PALETTE: Array[Color] = [
+	Color(1.00, 0.85, 0.72),
+	Color(0.98, 0.80, 0.66),
+	Color(0.93, 0.72, 0.56),
+	Color(0.84, 0.62, 0.45),
+	Color(0.66, 0.45, 0.33),
+]
+
+const HAIR_PALETTE: Array[Color] = [
+	Color(0.14, 0.16, 0.24),
+	Color(0.28, 0.18, 0.14),
+	Color(0.96, 0.74, 0.24),
+	Color(0.94, 0.38, 0.50),
+	Color(0.22, 0.52, 0.94),
+	Color(0.54, 0.30, 0.86),
+	Color(0.92, 0.44, 0.16),
+	Color(0.16, 0.72, 0.56),
+	Color(0.76, 0.24, 0.26),
+	Color(0.46, 0.28, 0.18),
+]
+
+const SHIRT_PALETTE: Array[Color] = [
+	Color(0.96, 0.28, 0.32),
+	Color(0.20, 0.62, 0.98),
+	Color(0.20, 0.84, 0.58),
+	Color(1.00, 0.78, 0.18),
+	Color(0.98, 0.44, 0.66),
+	Color(0.58, 0.38, 0.96),
+	Color(0.98, 0.52, 0.18),
+	Color(0.18, 0.82, 0.88),
+	Color(0.94, 0.95, 0.98),
+	Color(0.18, 0.24, 0.38),
+	Color(0.68, 0.90, 0.26),
+	Color(0.90, 0.24, 0.56),
+]
+
+const PROP_PALETTE: Array[Color] = [
+	Color(1.00, 0.86, 0.18),
+	Color(0.20, 0.92, 1.00),
+	Color(1.00, 0.34, 0.52),
+	Color(0.26, 0.96, 0.64),
+	Color(1.00, 0.54, 0.14),
+]
+
+# Per-spectator compact data arrays (fast linear update, zero GC!)
+var _count: int = 0
+var _base_pos: PackedVector3Array = PackedVector3Array()
+var _base_yaw: PackedFloat32Array = PackedFloat32Array()
+var _wave_order: PackedFloat32Array = PackedFloat32Array()
+var _phase: PackedFloat32Array = PackedFloat32Array()
+var _scale_f: PackedFloat32Array = PackedFloat32Array()
+var _team_bias: PackedInt32Array = PackedInt32Array()    # 0 = home fan, 1 = away fan, 2 = umpire
+var _has_prop: PackedByteArray = PackedByteArray()
+var _prop_indices: PackedInt32Array = PackedInt32Array()
+var _hair_indices: Array = [[], [], []]                  # 3 distinct hair silhouette MultiMeshes
+
+var _mm_heads: MultiMesh
+var _mm_torsos: MultiMesh
+var _mm_hands: MultiMesh
+var _mm_feet: MultiMesh
+var _mm_hairs: Array[MultiMesh] = []
+var _mm_props: MultiMesh
+var _head_mat: ShaderMaterial
+
+# Confetti celebration MultiMesh (96 colorful fluttering comic strips!)
+const CONFETTI_MAX: int = 96
+var _mm_confetti: MultiMesh
+var _confetti_pos: PackedVector3Array = PackedVector3Array()
+var _confetti_vel: PackedVector3Array = PackedVector3Array()
+var _confetti_rot: PackedVector3Array = PackedVector3Array()
+var _confetti_life: PackedFloat32Array = PackedFloat32Array()
+var _confetti_active: bool = false
+
+# Live crowd energy state (phase-integrated oscillators — zero frequency-jump jitter!)
+var _time: float = 0.0
+var _bounce_phase: float = 0.0
+var _clap_phase: float = 0.0
+var _sway_phase: float = 0.0
+var _energy_smooth: float = 0.20
+var _hype_level: float = 0.0          # 0..1 bursts on smash / score
+var _smash_pulse: float = 0.0         # fast explosive shock-jump on Smash!
+var _wave_timer: float = -1.0         # >= 0 rolls Mexican Stadium Wave around arena!
+var _cheer_winner: int = -1           # 0 or 1
+var _rally_tension: float = 0.0
+var _rng := RandomNumberGenerator.new()
+
+
+func build_for_court(mode: MatchModeData, court_cfg: Dictionary) -> void:
+	for c in get_children():
+		c.queue_free()
+
+	_rng.seed = hash(str(court_cfg.get("id", "indoor_maple"))) ^ 0x4A7C15
+	_base_pos = PackedVector3Array()
+	_base_yaw = PackedFloat32Array()
+	_wave_order = PackedFloat32Array()
+	_phase = PackedFloat32Array()
+	_scale_f = PackedFloat32Array()
+	_team_bias = PackedInt32Array()
+	_has_prop = PackedByteArray()
+	_prop_indices = PackedInt32Array()
+	_hair_indices = [[], [], []]
+	_mm_hairs.clear()
+
+	var cid := str(court_cfg.get("id", "indoor_maple"))
+	var hw := mode.court_half_width    # 3.05
+	var hl := mode.court_half_length   # 6.70
+
+	# 1. Always seat a cute Chibi Umpire cleanly atop the referee stand!
+	_add_spectator(Vector3(-(hw + 1.22), 1.58, 0.0), PI * 0.5, 0.92, 2, false, 0.50)
+
+	if cid == "sunset_beach":
+		_populate_beach_crowd(hw, hl)
+	else:
+		_populate_indoor_bleachers(hw, hl)
+		_build_festival_pennants(hw, hl)
+
+	_count = _base_pos.size()
+	_build_multimeshes()
+	_build_confetti_system()
+	step_crowd(0.016, Vector3(0.0, 1.5, 0.0), 0)
+
+
+func _add_spectator(pos: Vector3, yaw: float, sc: float, bias: int, prop: bool, wave_t: float) -> void:
+	var idx := _base_pos.size()
+	_base_pos.append(pos)
+	_base_yaw.append(yaw)
+	_wave_order.append(clampf(wave_t, 0.0, 1.0))
+	_phase.append(_rng.randf_range(0.0, TAU))
+	_scale_f.append(sc)
+	_team_bias.append(bias)
+	_has_prop.append(1 if prop else 0)
+	if prop:
+		_prop_indices.append(idx)
+	var h_style := 2 if bias == 2 else _rng.randi_range(0, 2)
+	_hair_indices[h_style].append(idx)
+
+
+func _populate_indoor_bleachers(hw: float, hl: float) -> void:
+	var perim_x := hw + 3.15
+	var perim_z := hl + 4.10
+
+	# A. Back bleachers behind far court (4 tiers, facing +Z straight toward camera!)
+	for tier: int in range(4):
+		var ty := 0.55 + float(tier) * 0.68
+		var seat_y := ty + 0.30
+		var tz := -(perim_z + 1.0 + float(tier) * 1.10) + 0.14
+		var x_cur := -9.4 + _rng.randf_range(0.0, 0.35)
+		while x_cur <= 9.4:
+			# Leave natural small gaps so stands look organic, ~86% packed!
+			if _rng.randf() < 0.86:
+				var jx := _rng.randf_range(-0.12, 0.12)
+				var jz := _rng.randf_range(-0.06, 0.06)
+				var wave_t := 0.28 + ((x_cur + 9.4) / 18.8) * 0.44
+				var bias := 0 if (x_cur < 0.0 and _rng.randf() < 0.65) or _rng.randf() < 0.5 else 1
+				var prop := _rng.randf() < 0.46
+				_add_spectator(
+					Vector3(x_cur + jx, seat_y, tz + jz),
+					_rng.randf_range(-0.22, 0.22),
+					_rng.randf_range(0.92, 1.08),
+					bias,
+					prop,
+					wave_t
+				)
+			x_cur += _rng.randf_range(0.92, 1.16)
+
+	# B. Left & Right side bleachers (4 tiers, facing inward onto the court!)
+	for sx: float in [-1.0, 1.0]:
+		for tier: int in range(4):
+			var ty := 0.55 + float(tier) * 0.68
+			var seat_y := ty + 0.30
+			var tx := perim_x + 1.0 + float(tier) * 1.10
+			var sx_pos := sx * (tx - 0.14)
+			var face_yaw := -sx * PI * 0.5
+			var z_cur := -9.6 + _rng.randf_range(0.0, 0.40)
+			while z_cur <= 9.8:
+				if _rng.randf() < 0.84:
+					var jz := _rng.randf_range(-0.14, 0.14)
+					var wave_t := ((9.8 - z_cur) / 19.4) * 0.28 if sx < 0.0 else 0.72 + ((z_cur + 9.6) / 19.4) * 0.28
+					var bias := 0 if z_cur > 0.0 else 1
+					var prop := _rng.randf() < 0.42
+					_add_spectator(
+						Vector3(sx_pos + _rng.randf_range(-0.05, 0.05), seat_y, z_cur + jz),
+						face_yaw + _rng.randf_range(-0.22, 0.22),
+						_rng.randf_range(0.92, 1.08),
+						bias,
+						prop,
+						wave_t
+					)
+				z_cur += _rng.randf_range(1.05, 1.32)
+
+	# C. Standing court-side superfans right inside the apron / corners (never overlapping benches or ref stand!)
+	for sx: float in [-1.0, 1.0]:
+		var z_stand := -8.4
+		while z_stand <= 5.6:
+			var blocked_ref := sx < 0.0 and absf(z_stand) < 2.2
+			var blocked_bench := sx > 0.0 and (absf(z_stand - 3.5) < 2.3 or absf(z_stand + 3.5) < 2.3)
+			if not blocked_ref and not blocked_bench and _rng.randf() < 0.74:
+				var stand_x := sx * (perim_x - 0.72 - _rng.randf_range(0.0, 0.32))
+				var face_yaw := -sx * PI * 0.5
+				var wave_t := 0.12 if sx < 0.0 else 0.88
+				_add_spectator(
+					Vector3(stand_x, 0.0, z_stand + _rng.randf_range(-0.2, 0.2)),
+					face_yaw + _rng.randf_range(-0.25, 0.25),
+					_rng.randf_range(0.95, 1.08),
+					0 if z_stand > 0.0 else 1,
+					_rng.randf() < 0.55,
+					wave_t
+				)
+			z_stand += 1.55
+
+	# Far corner standing fans outside opponent silhouette lane
+	for cx: float in [-6.8, -5.6, 5.6, 6.8]:
+		_add_spectator(
+			Vector3(cx, 0.0, -(perim_z - 0.70) + _rng.randf_range(-0.15, 0.15)),
+			_rng.randf_range(-0.22, 0.22),
+			_rng.randf_range(0.95, 1.06),
+			0 if cx < 0.0 else 1,
+			_rng.randf() < 0.55,
+			0.35 if cx < 0.0 else 0.65
+		)
+
+	# D. Teammates / coaches sitting & cheering on the two side benches!
+	for sz: float in [-hl * 0.52, hl * 0.52]:
+		for off_z: float in [-0.55, 0.45]:
+			_add_spectator(
+				Vector3(hw + 1.87, 0.42, sz + off_z),
+				-PI * 0.5 + _rng.randf_range(-0.15, 0.15),
+				0.96,
+				0 if sz > 0.0 else 1,
+				true,
+				0.82
+			)
+
+
+func _populate_beach_crowd(hw: float, hl: float) -> void:
+	# Far shoreline cheering spectators (2 staggered rows facing +Z!)
+	for row: int in range(2):
+		var tz := -(hl + 2.5 + float(row) * 1.15)
+		var x_cur := -7.2
+		while x_cur <= 7.2:
+			if _rng.randf() < 0.80:
+				var wave_t := 0.25 + ((x_cur + 7.2) / 14.4) * 0.50
+				_add_spectator(
+					Vector3(x_cur + _rng.randf_range(-0.18, 0.18), 0.0, tz + _rng.randf_range(-0.20, 0.20)),
+					_rng.randf_range(-0.25, 0.25),
+					_rng.randf_range(0.92, 1.08),
+					_rng.randi_range(0, 1),
+					_rng.randf() < 0.45,
+					wave_t
+				)
+			x_cur += _rng.randf_range(0.98, 1.25)
+
+	# Left & right beach sidelines (2 loose rows facing inward!)
+	for sx: float in [-1.0, 1.0]:
+		for row: int in range(2):
+			var tx := sx * (hw + 3.6 + float(row) * 1.15)
+			var z_cur := -6.2
+			while z_cur <= 5.8:
+				var blocked_ref := sx < 0.0 and row == 0 and absf(z_cur) < 1.8
+				var blocked_bench := sx > 0.0 and row == 0 and (absf(z_cur - 3.5) < 1.5 or absf(z_cur + 3.5) < 1.5)
+				if not blocked_ref and not blocked_bench and _rng.randf() < 0.72:
+					var wave_t := 0.12 if sx < 0.0 else 0.88
+					_add_spectator(
+						Vector3(tx + _rng.randf_range(-0.18, 0.18), 0.0, z_cur + _rng.randf_range(-0.22, 0.22)),
+						-sx * PI * 0.5 + _rng.randf_range(-0.26, 0.26),
+						_rng.randf_range(0.92, 1.08),
+						0 if z_cur > 0.0 else 1,
+						_rng.randf() < 0.42,
+						wave_t
+					)
+				z_cur += _rng.randf_range(1.15, 1.45)
+
+
+func _make_crowd_mat(draw_face: bool, outline_w: float) -> ShaderMaterial:
+	var outline := ShaderMaterial.new()
+	outline.shader = INK_OUTLINE_SHADER
+	outline.set_shader_parameter("outline_color", Color(0.075, 0.082, 0.115, 1.0))
+	outline.set_shader_parameter("outline_width", outline_w)
+
+	var mat := ShaderMaterial.new()
+	mat.shader = CROWD_SHADER
+	mat.set_shader_parameter("albedo_color", Color(1.0, 1.0, 1.0, 1.0))
+	mat.set_shader_parameter("shadow_tint", Color(0.76, 0.74, 0.85, 1.0))
+	mat.set_shader_parameter("draw_face", draw_face)
+	mat.set_shader_parameter("cheer_open", 0.35)
+	mat.next_pass = outline
+	return mat
+
+
+func _create_mm_node(mesh: Mesh, inst_count: int, mat: Material, node_name: String) -> MultiMesh:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = inst_count
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
+	return mm
+
+
+func _build_spiky_hair_mesh() -> ArrayMesh:
+	# Cute multi-spike chibi anime hair crown (clean triangles, smooth outward normals!)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	# Base cap dome
+	var cap := SphereMesh.new()
+	cap.radius = 0.258
+	cap.height = 0.34
+	cap.radial_segments = 14
+	cap.rings = 7
+	st.append_from(cap, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.06, -0.02)))
+
+	# 5 playful anime hair spikes fanning across top & sides!
+	var spikes := [
+		[Vector3(0.0, 0.24, -0.02), Vector3(0.0, 0.0, 0.0), Vector3(0.11, 0.19, 0.11)],
+		[Vector3(-0.18, 0.18, -0.03), Vector3(0.0, 0.0, 0.65), Vector3(0.10, 0.18, 0.10)],
+		[Vector3(0.18, 0.18, -0.03), Vector3(0.0, 0.0, -0.65), Vector3(0.10, 0.18, 0.10)],
+		[Vector3(-0.11, 0.21, -0.14), Vector3(-0.55, 0.0, 0.35), Vector3(0.09, 0.16, 0.09)],
+		[Vector3(0.11, 0.21, -0.14), Vector3(-0.55, 0.0, -0.35), Vector3(0.09, 0.16, 0.09)],
+	]
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.004
+	cone.bottom_radius = 1.0
+	cone.height = 1.0
+	cone.radial_segments = 6
+	for sp in spikes:
+		var pos: Vector3 = sp[0]
+		var rot: Vector3 = sp[1]
+		var sc: Vector3 = sp[2]
+		var xf := Transform3D(Basis.from_euler(rot).scaled(sc), pos)
+		st.append_from(cone, 0, xf)
+	st.generate_normals()
+	return st.commit()
+
+
+func _build_ponytail_hair_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var cap := SphereMesh.new()
+	cap.radius = 0.258
+	cap.height = 0.35
+	cap.radial_segments = 14
+	cap.rings = 7
+	st.append_from(cap, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.055, -0.025)))
+	var bun := SphereMesh.new()
+	bun.radius = 0.125
+	bun.height = 0.25
+	bun.radial_segments = 10
+	bun.rings = 6
+	st.append_from(bun, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.18, -0.22)))
+	st.generate_normals()
+	return st.commit()
+
+
+func _build_bob_hair_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var cap := SphereMesh.new()
+	cap.radius = 0.262
+	cap.height = 0.38
+	cap.radial_segments = 14
+	cap.rings = 8
+	st.append_from(cap, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.04, -0.035)))
+	st.generate_normals()
+	return st.commit()
+
+
+func _build_multimeshes() -> void:
+	# 1. Heads (with crisp shader face + black ink outline!)
+	var head_mesh := SphereMesh.new()
+	head_mesh.radius = 0.24
+	head_mesh.height = 0.46
+	head_mesh.radial_segments = 16
+	head_mesh.rings = 10
+	_head_mat = _make_crowd_mat(true, 0.020)
+	_mm_heads = _create_mm_node(head_mesh, _count, _head_mat, "CrowdHeads")
+
+	# 2. Rounded Chibi Torsos / Jerseys
+	var torso_mesh := CapsuleMesh.new()
+	torso_mesh.radius = 0.175
+	torso_mesh.height = 0.48
+	torso_mesh.radial_segments = 12
+	torso_mesh.rings = 4
+	_mm_torsos = _create_mm_node(torso_mesh, _count, _make_crowd_mat(false, 0.018), "CrowdTorsos")
+
+	# 3. Floating Chibi Hands (2 per spectator: left & right!)
+	var hand_mesh := SphereMesh.new()
+	hand_mesh.radius = 0.072
+	hand_mesh.height = 0.144
+	hand_mesh.radial_segments = 10
+	hand_mesh.rings = 6
+	_mm_hands = _create_mm_node(hand_mesh, _count * 2, _make_crowd_mat(false, 0.014), "CrowdHands")
+
+	# 4. Chibi Feet/Shoes (2 per spectator)
+	var foot_mesh := SphereMesh.new()
+	foot_mesh.radius = 0.078
+	foot_mesh.height = 0.12
+	foot_mesh.radial_segments = 8
+	foot_mesh.rings = 5
+	_mm_feet = _create_mm_node(foot_mesh, _count * 2, _make_crowd_mat(false, 0.012), "CrowdFeet")
+
+	# 5. Three distinct Chibi Hairstyles (Spiky, Bob, Ponytail!)
+	var hair_meshes: Array[Mesh] = [_build_spiky_hair_mesh(), _build_bob_hair_mesh(), _build_ponytail_hair_mesh()]
+	var hair_mat := _make_crowd_mat(false, 0.018)
+	for h: int in range(3):
+		var bucket: Array = _hair_indices[h]
+		var mm_h := _create_mm_node(hair_meshes[h], bucket.size(), hair_mat, "CrowdHair_%d" % h)
+		_mm_hairs.append(mm_h)
+
+	# 6. Colorful Thundersticks / Cheer Sticks (2 sticks per cheering fan!)
+	var stick_mesh := CapsuleMesh.new()
+	stick_mesh.radius = 0.036
+	stick_mesh.height = 0.42
+	stick_mesh.radial_segments = 8
+	stick_mesh.rings = 3
+	_mm_props = _create_mm_node(stick_mesh, _prop_indices.size() * 2, _make_crowd_mat(false, 0.012), "CrowdCheerSticks")
+
+	# Assign diverse, lively per-spectator colors!
+	var skin_colors: Array[Color] = []
+	var hair_colors: Array[Color] = []
+	for i: int in range(_count):
+		var bias := _team_bias[i]
+		var skin := SKIN_PALETTE[_rng.randi_range(0, SKIN_PALETTE.size() - 1)]
+		var hair := Color(0.14, 0.18, 0.30) if bias == 2 else HAIR_PALETTE[_rng.randi_range(0, HAIR_PALETTE.size() - 1)]
+		var shirt := Color(0.16, 0.22, 0.36) if bias == 2 else SHIRT_PALETTE[_rng.randi_range(0, SHIRT_PALETTE.size() - 1)]
+		var shoe := Color(0.14, 0.16, 0.22) if _rng.randf() < 0.5 else Color(0.96, 0.96, 0.98)
+		skin_colors.append(skin)
+		hair_colors.append(hair)
+
+		_mm_heads.set_instance_color(i, skin)
+		_mm_torsos.set_instance_color(i, shirt)
+		_mm_hands.set_instance_color(i * 2, skin)
+		_mm_hands.set_instance_color(i * 2 + 1, skin)
+		_mm_feet.set_instance_color(i * 2, shoe)
+		_mm_feet.set_instance_color(i * 2 + 1, shoe)
+
+	for h: int in range(3):
+		var bucket: Array = _hair_indices[h]
+		var mm_h := _mm_hairs[h]
+		for bi: int in range(bucket.size()):
+			var spec_idx := int(bucket[bi])
+			mm_h.set_instance_color(bi, hair_colors[spec_idx])
+
+	for pi: int in range(_prop_indices.size()):
+		var p_col := PROP_PALETTE[_rng.randi_range(0, PROP_PALETTE.size() - 1)]
+		_mm_props.set_instance_color(pi * 2, p_col)
+		_mm_props.set_instance_color(pi * 2 + 1, p_col)
+
+
+func _build_festival_pennants(hw: float, hl: float) -> void:
+	# Vibrant triangular sports-festival pennant bunting strung across upper gym walls!
+	var perim_x := hw + 3.15
+	var perim_z := hl + 4.10
+	var far_z := -(perim_z + 5.2)
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.add_vertex(Vector3(-0.34, 0.0, 0.0))
+	st.add_vertex(Vector3(0.34, 0.0, 0.0))
+	st.add_vertex(Vector3(0.0, -0.62, 0.0))
+	st.generate_normals()
+	var flag_mesh := st.commit()
+
+	var f_mat := StandardMaterial3D.new()
+	f_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	f_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	f_mat.vertex_color_use_as_albedo = true
+
+	var xforms: Array[Transform3D] = []
+	# Back wall bunting arc (18 flags)
+	for i: int in range(18):
+		var u := float(i) / 17.0
+		var fx := lerpf(-11.8, 11.8, u)
+		var sag := sin(u * PI) * 0.72
+		xforms.append(Transform3D(Basis.IDENTITY, Vector3(fx, 5.15 - sag, far_z)))
+	# Left & right side wall bunting arcs (12 flags each)
+	for sx: float in [-1.0, 1.0]:
+		var b := Basis(Vector3.UP, -sx * PI * 0.5)
+		for j: int in range(12):
+			var u := float(j) / 11.0
+			var fz := lerpf(-14.5, 4.5, u)
+			var sag := sin(u * PI) * 0.65
+			xforms.append(Transform3D(b, Vector3(sx * (perim_x + 5.1), 5.05 - sag, fz)))
+
+	var mm := _create_mm_node(flag_mesh, xforms.size(), f_mat, "FestivalPennants")
+	for k: int in range(xforms.size()):
+		mm.set_instance_transform(k, xforms[k])
+		mm.set_instance_color(k, PROP_PALETTE[k % PROP_PALETTE.size()])
+
+
+func _build_confetti_system() -> void:
+	var strip := BoxMesh.new()
+	strip.size = Vector3(0.14, 0.015, 0.26)
+	var c_mat := StandardMaterial3D.new()
+	c_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	c_mat.vertex_color_use_as_albedo = true
+	c_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	_mm_confetti = _create_mm_node(strip, CONFETTI_MAX, c_mat, "CrowdConfetti")
+	_confetti_pos.resize(CONFETTI_MAX)
+	_confetti_vel.resize(CONFETTI_MAX)
+	_confetti_rot.resize(CONFETTI_MAX)
+	_confetti_life.resize(CONFETTI_MAX)
+
+	var hidden := Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), Vector3(0.0, -50.0, 0.0))
+	for i: int in range(CONFETTI_MAX):
+		_confetti_life[i] = 0.0
+		_mm_confetti.set_instance_transform(i, hidden)
+		_mm_confetti.set_instance_color(i, PROP_PALETTE[i % PROP_PALETTE.size()])
+
+
+func trigger_smash_hype() -> void:
+	_hype_level = maxf(_hype_level, 0.85)
+	_smash_pulse = 1.0
+
+
+func trigger_point_cheer(winner_team: int, is_match_win: bool = false) -> void:
+	_cheer_winner = winner_team
+	_hype_level = 1.0
+	_smash_pulse = 1.0
+	_wave_timer = 0.0
+	_spawn_confetti_burst(CONFETTI_MAX if is_match_win else 52)
+
+
+func _spawn_confetti_burst(amount: int) -> void:
+	_confetti_active = true
+	var n := mini(amount, CONFETTI_MAX)
+	for i: int in range(n):
+		# Shoot colorful confetti out from far stands & left/right bleachers!
+		var side := i % 3
+		var origin: Vector3
+		var vel: Vector3
+		if side == 0:
+			origin = Vector3(_rng.randf_range(-8.0, 8.0), _rng.randf_range(2.4, 4.4), -10.8)
+			vel = Vector3(_rng.randf_range(-2.2, 2.2), _rng.randf_range(3.8, 7.2), _rng.randf_range(2.2, 5.2))
+		elif side == 1:
+			origin = Vector3(-8.4, _rng.randf_range(2.0, 4.2), _rng.randf_range(-8.0, 5.5))
+			vel = Vector3(_rng.randf_range(2.2, 5.4), _rng.randf_range(3.6, 6.8), _rng.randf_range(-1.8, 1.8))
+		else:
+			origin = Vector3(8.4, _rng.randf_range(2.0, 4.2), _rng.randf_range(-8.0, 5.5))
+			vel = Vector3(_rng.randf_range(-5.4, -2.2), _rng.randf_range(3.6, 6.8), _rng.randf_range(-1.8, 1.8))
+		_confetti_pos[i] = origin
+		_confetti_vel[i] = vel
+		_confetti_rot[i] = Vector3(_rng.randf_range(0.0, TAU), _rng.randf_range(0.0, TAU), _rng.randf_range(0.0, TAU))
+		_confetti_life[i] = _rng.randf_range(1.6, 2.6)
+
+
+func step_crowd(real_dt: float, shuttle_pos: Vector3, rally_hits: int) -> void:
+	if _count == 0 or _mm_heads == null:
+		return
+
+	var dt := minf(real_dt, 0.05)
+	_time += dt
+	_hype_level = maxf(0.0, _hype_level - dt * 0.50)
+	_smash_pulse = maxf(0.0, _smash_pulse - dt * 2.0)
+	var target_tension := clampf(float(maxi(0, rally_hits - 2)) / 8.0, 0.0, 0.60)
+	_rally_tension = lerpf(_rally_tension, target_tension, 1.0 - exp(-4.0 * dt))
+
+	if _wave_timer >= 0.0:
+		_wave_timer += dt * 0.85
+		if _wave_timer > 1.45:
+			_wave_timer = -1.0
+
+	var target_energy := clampf(0.18 + _rally_tension * 0.50 + _hype_level * 0.82, 0.18, 1.0)
+	_energy_smooth = lerpf(_energy_smooth, target_energy, 1.0 - exp(-8.0 * dt))
+	var energy := _energy_smooth
+
+	# Continuous phase integration — 100% immune to frequency-change vibration/jitter!
+	_bounce_phase = fmod(_bounce_phase + dt * lerpf(3.2, 7.6, energy), TAU * 64.0)
+	_clap_phase = fmod(_clap_phase + dt * lerpf(6.5, 13.0, energy), TAU * 64.0)
+	_sway_phase = fmod(_sway_phase + dt * lerpf(5.0, 10.5, energy), TAU * 64.0)
+
+	if _head_mat != null:
+		_head_mat.set_shader_parameter("cheer_open", energy)
+
+	var head_xforms: Array[Transform3D] = []
+	head_xforms.resize(_count)
+	var hand_r_xforms: Array[Transform3D] = []
+	hand_r_xforms.resize(_count)
+	var hand_l_xforms: Array[Transform3D] = []
+	hand_l_xforms.resize(_count)
+
+	for i: int in range(_count):
+		var bp := _base_pos[i]
+		var byaw := _base_yaw[i]
+		var sc := _scale_f[i]
+		var ph := _phase[i]
+		var bias := _team_bias[i]
+
+		# 1. Subtle gaze tracking toward the live shuttlecock!
+		var to_sh := shuttle_pos - bp
+		var desired_yaw := atan2(to_sh.x, to_sh.z)
+		var yaw_diff := wrapf(desired_yaw - byaw, -PI, PI)
+		var max_turn := 0.72 if bias == 2 else 0.42
+		var head_yaw := byaw + clampf(yaw_diff, -max_turn, max_turn)
+		var body_yaw := byaw + clampf(yaw_diff, -0.18, 0.18)
+
+		# 2. Smooth rhythmic bounce + Smash jump + Rolling Mexican Stadium Wave!
+		var hop_y := 0.0
+		var arm_raise := 0.0
+		var clap_t := 0.0
+		if bias == 2:
+			hop_y = absf(sin(_time * 2.2 + ph)) * 0.014
+		else:
+			var base_bounce := absf(sin(_bounce_phase + ph)) * lerpf(0.032, 0.13, energy)
+			var fan_boost := 1.20 if (_cheer_winner >= 0 and bias == _cheer_winner and _hype_level > 0.15) else 1.0
+			var smash_hop := sin(_smash_pulse * PI) * 0.26 * fan_boost
+			var wave_hop := 0.0
+			if _wave_timer >= 0.0:
+				var wd := absf(_wave_timer - _wave_order[i])
+				if wd < 0.24:
+					wave_hop = cos((wd / 0.24) * PI * 0.5) * 0.32
+			hop_y = (base_bounce + smash_hop + wave_hop) * sc
+			arm_raise = clampf(energy * 0.72 + smash_hop * 1.5 + wave_hop * 1.6, 0.0, 1.0)
+			clap_t = sin(_clap_phase + ph * 1.7)
+
+		var body_basis := Basis(Vector3.UP, body_yaw)
+		var head_basis := Basis(Vector3.UP, head_yaw) * Basis(Vector3.FORWARD, sin(_time * 3.4 + ph) * 0.06 * energy)
+		var sc_vec := Vector3(sc, sc, sc)
+
+		# Feet grounded cleanly on seat/floor (lift slightly when jumping!)
+		var foot_lift := maxf(0.0, hop_y - 0.05) * 0.85
+		var lf_pos := bp + body_basis * (Vector3(-0.11, 0.06, 0.04) * sc) + Vector3(0.0, foot_lift, 0.0)
+		var rf_pos := bp + body_basis * (Vector3(0.11, 0.06, 0.04) * sc) + Vector3(0.0, foot_lift, 0.0)
+		_mm_feet.set_instance_transform(i * 2, Transform3D(body_basis.scaled(sc_vec), lf_pos))
+		_mm_feet.set_instance_transform(i * 2 + 1, Transform3D(body_basis.scaled(sc_vec), rf_pos))
+
+		# Rounded torso with cute squash-and-stretch on cheer hops!
+		var stretch := 1.0 + clampf(hop_y * 0.42, 0.0, 0.15)
+		var torso_sc := Vector3(sc / sqrt(stretch), sc * stretch, sc / sqrt(stretch))
+		var torso_pos := bp + Vector3(0.0, 0.34 * sc + hop_y, 0.0)
+		_mm_torsos.set_instance_transform(i, Transform3D(body_basis.scaled(torso_sc), torso_pos))
+
+		# Head (saved for hair MultiMesh sync!)
+		var head_pos := bp + Vector3(0.0, 0.78 * sc + hop_y * 1.05, 0.0)
+		var h_xf := Transform3D(head_basis.scaled(sc_vec), head_pos)
+		head_xforms[i] = h_xf
+		_mm_heads.set_instance_transform(i, h_xf)
+
+		# Left & Right floating hands: rest at sides -> raise overhead & clap/pump smoothly!
+		var clap_in := maxf(0.0, clap_t) * 0.13 * arm_raise
+		var pump_y := sin(_sway_phase + ph) * 0.095 * arm_raise
+		var hand_y := lerpf(0.36, 0.94, arm_raise) + pump_y
+		var hand_x := lerpf(0.27, 0.23, arm_raise) - clap_in
+		var hand_z := lerpf(0.08, 0.16, arm_raise)
+
+		var l_pos := bp + body_basis * (Vector3(-hand_x, hand_y, hand_z) * sc) + Vector3(0.0, hop_y, 0.0)
+		var r_pos := bp + body_basis * (Vector3(hand_x, hand_y, hand_z) * sc) + Vector3(0.0, hop_y, 0.0)
+		var l_xf := Transform3D(body_basis.scaled(sc_vec), l_pos)
+		var r_xf := Transform3D(body_basis.scaled(sc_vec), r_pos)
+		hand_l_xforms[i] = l_xf
+		hand_r_xforms[i] = r_xf
+		_mm_hands.set_instance_transform(i * 2, l_xf)
+		_mm_hands.set_instance_transform(i * 2 + 1, r_xf)
+
+	# Sync 3 hairstyle MultiMeshes directly onto heads!
+	for h: int in range(3):
+		var bucket: Array = _hair_indices[h]
+		var mm_h := _mm_hairs[h]
+		for bi: int in range(bucket.size()):
+			mm_h.set_instance_transform(bi, head_xforms[int(bucket[bi])])
+
+	# Sync colorful thundersticks/cheer sticks waving smoothly in each hand!
+	for pi: int in range(_prop_indices.size()):
+		var si := _prop_indices[pi]
+		var sc := _scale_f[si]
+		var ph := _phase[si]
+		var sway_l := sin(_sway_phase + ph) * 0.34
+		var sway_r := cos(_sway_phase + ph) * 0.34
+		var l_xf := hand_l_xforms[si]
+		var r_xf := hand_r_xforms[si]
+		var l_rot := l_xf.basis * Basis(Vector3.FORWARD, 0.44 + sway_l)
+		var r_rot := r_xf.basis * Basis(Vector3.FORWARD, -0.44 - sway_r)
+		_mm_props.set_instance_transform(pi * 2, Transform3D(l_rot, l_xf.origin + l_rot * Vector3(0.0, 0.20 * sc, 0.0)))
+		_mm_props.set_instance_transform(pi * 2 + 1, Transform3D(r_rot, r_xf.origin + r_rot * Vector3(0.0, 0.20 * sc, 0.0)))
+
+	# Step fluttering comic confetti strips when active!
+	if _confetti_active:
+		var any_alive := false
+		var hidden := Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), Vector3(0.0, -50.0, 0.0))
+		for i: int in range(CONFETTI_MAX):
+			if _confetti_life[i] <= 0.0:
+				continue
+			_confetti_life[i] -= dt
+			if _confetti_life[i] <= 0.0:
+				_mm_confetti.set_instance_transform(i, hidden)
+				continue
+			any_alive = true
+			var v := _confetti_vel[i]
+			v.x *= exp(-1.6 * dt)
+			v.z *= exp(-1.6 * dt)
+			v.y = maxf(-2.4, v.y - 5.2 * dt)
+			var p := _confetti_pos[i] + v * dt
+			p.x += sin(_time * 6.5 + float(i)) * 0.42 * dt
+			var r := _confetti_rot[i] + Vector3(5.8, 4.4, 4.8) * dt
+			_confetti_vel[i] = v
+			_confetti_pos[i] = p
+			_confetti_rot[i] = r
+			var fade_sc := clampf(_confetti_life[i] * 2.5, 0.0, 1.0)
+			_mm_confetti.set_instance_transform(i, Transform3D(Basis.from_euler(r).scaled(Vector3.ONE * fade_sc), p))
+		_confetti_active = any_alive

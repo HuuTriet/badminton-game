@@ -1,0 +1,82 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: badminton-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-badminton}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-badminton_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-badminton_db}
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - badminton_pg_data:/var/lib/postgresql/data
+      - ./infra/db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-badminton} -d ${POSTGRES_DB:-badminton_db}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: badminton-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./backend/api
+      dockerfile: Dockerfile
+    container_name: badminton-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      BADMINTON_DATABASE_URL: postgresql://${POSTGRES_USER:-badminton}:${POSTGRES_PASSWORD:-badminton_dev_pass}@postgres:5432/${POSTGRES_DB:-badminton_db}
+      BADMINTON_REDIS_URL: redis://redis:6379/0
+      BADMINTON_JWT_SECRET: ${BADMINTON_JWT_SECRET:-change-me-in-prod-badminton-mobile-secret}
+    ports:
+      - "${API_PORT:-8001}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)\""]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  game-server:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.game-server
+    container_name: badminton-game-server
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      BADMINTON_SERVER_PORT: ${GAME_SERVER_UDP_PORT:-7778}
+      BADMINTON_API_URL: http://api:8000
+    ports:
+      - "${GAME_SERVER_UDP_PORT:-7778}:7778/udp"
+
+  adminer:
+    image: adminer:4
+    container_name: badminton-adminer
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${ADMINER_PORT:-8090}:8080"
+
+volumes:
+  badminton_pg_data:

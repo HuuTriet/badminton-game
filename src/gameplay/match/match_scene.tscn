@@ -1,0 +1,57 @@
+[gd_scene load_steps=9 format=3]
+
+[ext_resource type="Script" path="res://src/gameplay/match/match_controller.gd" id="1_ctrl"]
+[ext_resource type="PackedScene" path="res://src/gameplay/court/court_arena.tscn" id="2_court"]
+[ext_resource type="PackedScene" path="res://src/gameplay/camera/match_camera_rig.tscn" id="3_cam"]
+[ext_resource type="PackedScene" path="res://src/gameplay/shuttle/shuttlecock.tscn" id="4_shuttle"]
+[ext_resource type="PackedScene" path="res://src/ui/hud/match_hud.tscn" id="5_hud"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_day"]
+sky_top_color = Color(0.26, 0.58, 0.94, 1)
+sky_horizon_color = Color(0.74, 0.88, 0.98, 1)
+ground_bottom_color = Color(0.18, 0.36, 0.56, 1)
+ground_horizon_color = Color(0.62, 0.78, 0.90, 1)
+
+[sub_resource type="Sky" id="Sky_day"]
+sky_material = SubResource("ProceduralSkyMaterial_day")
+
+[sub_resource type="Environment" id="Environment_match"]
+background_mode = 2
+sky = SubResource("Sky_day")
+ambient_light_source = 2
+ambient_light_color = Color(0.90, 0.93, 0.98, 1)
+ambient_light_energy = 0.44
+tonemap_mode = 2
+tonemap_exposure = 0.78
+glow_enabled = false
+
+[node name="MatchScene" type="Node3D"]
+script = ExtResource("1_ctrl")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_match")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.848048, 0.391166, -0.357503, 0, 0.674302, 0.738456, 0.529919, -0.626246, 0.571841, 0, 14, 0)
+light_color = Color(1, 0.97, 0.92, 1)
+light_energy = 0.86
+shadow_enabled = true
+shadow_bias = 0.04
+shadow_normal_bias = 1.4
+directional_shadow_max_distance = 45.0
+
+[node name="FillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-0.866025, 0.25, -0.433013, 0, 0.866025, 0.5, 0.5, 0.433013, -0.75, 0, 10, 0)
+light_color = Color(0.66, 0.82, 0.98, 1)
+light_energy = 0.22
+shadow_enabled = false
+
+[node name="CourtArena" parent="." instance=ExtResource("2_court")]
+
+[node name="MatchCameraRig" parent="." instance=ExtResource("3_cam")]
+
+[node name="Shuttlecock" parent="." instance=ExtResource("4_shuttle")]
+
+[node name="Players" type="Node3D" parent="."]
+
+[node name="MatchHUD" parent="." instance=ExtResource("5_hud")]
