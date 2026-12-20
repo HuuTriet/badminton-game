@@ -32,11 +32,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-DATA_DIR = Path(os.getenv("BADMINTON_DATA_DIR", Path(__file__).resolve().parent / "data"))
+_SERVER_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SERVER_DIR.parents[1] if len(_SERVER_DIR.parents) >= 2 else _SERVER_DIR
+DATA_DIR = Path(os.getenv("BADMINTON_DATA_DIR") or (_SERVER_DIR / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 SQLITE_PATH = DATA_DIR / "badminton_global.db"
-WEB_DIST_DIR = Path(os.getenv("BADMINTON_WEB_DIST", Path(__file__).resolve().parents[2] / "dist" / "web"))
-RELEASES_DIR = Path(os.getenv("BADMINTON_RELEASES_DIR", Path(__file__).resolve().parents[2] / "releases"))
+WEB_DIST_DIR = Path(os.getenv("BADMINTON_WEB_DIST") or (_REPO_ROOT / "dist" / "web"))
+RELEASES_DIR = Path(os.getenv("BADMINTON_RELEASES_DIR") or (_REPO_ROOT / "releases"))
 RELEASES_BASE_URL = os.getenv("BADMINTON_RELEASES_BASE_URL", "").strip().rstrip("/")
 ALLOWED_DOWNLOADS = {
     "BadmintonPro-Windows-PC.zip",
