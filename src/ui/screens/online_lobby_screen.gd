@@ -268,7 +268,7 @@ func _build_cloud_view() -> void:
 	sr.add_child(UIPalette.make_label("Server:", 12, UIPalette.TEXT_MUTED, &"bold"))
 	_cloud_url_edit = _make_input(UserSettings.online_relay_url)
 	_cloud_url_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_cloud_url_edit.placeholder_text = "wss://ten-server.onrender.com/ws hoặc https://xxxx.trycloudflare.com"
+	_cloud_url_edit.placeholder_text = "ws://IP-VPS:8080/ws hoặc wss://domain-cua-ban/ws"
 	_cloud_url_edit.text_submitted.connect(func(_t: String) -> void: _on_cloud_connect_pressed())
 	sr.add_child(_cloud_url_edit)
 
@@ -700,7 +700,10 @@ func _build_room_left_panel() -> void:
 	_start_btn = UIPalette.make_button("⚡ BẮT ĐẦU TRẬN", &"amber", Vector2(190.0, 46.0), 15)
 	_start_btn.pressed.connect(func() -> void:
 		GameBus.ui_clicked.emit()
-		if not OnlineManager.host_start_match():
+		if OnlineManager.host_start_match():
+			_start_btn.disabled = true
+			_start_btn.text = "⏳ ĐANG VÀO TRẬN..."
+		else:
 			_status_lbl.text = "Cần ít nhất 2 người chơi trong phòng để bắt đầu!"
 	)
 	act_row.add_child(_start_btn)

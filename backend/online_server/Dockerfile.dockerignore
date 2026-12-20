@@ -1,0 +1,11 @@
+# Minimal 24/7 VPS/Cloud Docker context for backend/online_server/Dockerfile (~18 MB instead of 500+ MB!)
+*
+!backend/
+!backend/online_server/
+!backend/online_server/Dockerfile
+!backend/online_server/requirements.txt
+!backend/online_server/server.py
+!dist/
+!dist/web/
+!dist/web/**
+dist/web/*.import

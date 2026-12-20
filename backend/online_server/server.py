@@ -13,7 +13,7 @@ Features:
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 import json
 import os
@@ -21,6 +21,7 @@ from pathlib import Path
 import random
 import sqlite3
 import struct
+import threading
 import time
 from typing import Any
 
@@ -51,8 +52,19 @@ ALLOWED_DOWNLOADS = {
 # 1. BUILT-IN ZERO-DEPENDENCY SQLITE GLOBAL LEADERBOARD & PROFILE STORE
 # ==============================================================================
 
+_DB_LOCK = threading.Lock()
+
+
+def _db_connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(SQLITE_PATH, timeout=10.0)
+    conn.execute("PRAGMA busy_timeout=10000")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    return conn
+
+
 def _init_db() -> None:
-    with sqlite3.connect(SQLITE_PATH) as conn:
+    with _DB_LOCK, closing(_db_connect()) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS players (
@@ -270,8 +282,9 @@ class RelayHub:
         await asyncio.gather(*(self.safe_send_json(p, msg) for p in list(room.peers.values())))
 
     async def remove_from_queue(self, peer: ConnectedPeer) -> None:
-        if peer.queue_mode and peer.peer_id in self.queues.get(peer.queue_mode, []):
-            self.queues[peer.queue_mode].remove(peer.peer_id)
+        for q_list in self.queues.values():
+            while peer.peer_id in q_list:
+                q_list.remove(peer.peer_id)
         peer.queue_mode = None
 
     async def leave_room(self, peer: ConnectedPeer) -> None:
@@ -422,7 +435,8 @@ class RelayHub:
             # Prune disconnected peers from queue
             q[:] = [pid for pid in q if pid in self.peers and self.peers[pid].room_code is None]
             peer.queue_mode = mode_id
-            q.append(peer.peer_id)
+            if peer.peer_id not in q:
+                q.append(peer.peer_id)
 
             if len(q) >= needed:
                 matched_ids = [q.pop(0) for _ in range(needed)]
@@ -496,6 +510,8 @@ class RelayHub:
             return
 
         if msg_type == "switch_team":
+            if room.in_match:
+                return
             other_team = 1 - peer.team
             max_per_team = 2 if room.mode_id == "2v2" else 1
             for r in range(max_per_team):
@@ -507,9 +523,18 @@ class RelayHub:
             return
 
         if msg_type == "update_settings":
-            if peer.peer_id != room.host_peer_id:
+            if peer.peer_id != room.host_peer_id or room.in_match:
                 return
-            room.mode_id = "2v2" if str(data.get("mode_id", room.mode_id)) == "2v2" else "1v1"
+            new_mode = "2v2" if str(data.get("mode_id", room.mode_id)) == "2v2" else "1v1"
+            if new_mode == "1v1" and len(room.peers) > 2:
+                await self.safe_send_json(peer, {"t": "error", "msg": "Không thể đổi về 1v1 khi phòng đang có hơn 2 người!"})
+                return
+            room.mode_id = new_mode
+            if new_mode == "1v1":
+                # Normalize slots cleanly to (0,0) and (1,0) when switching from 2v2 -> 1v1
+                slots_1v1 = [(0, 0), (1, 0)]
+                for idx, rp in enumerate(room.peers.values()):
+                    rp.team, rp.role = slots_1v1[idx]
             room.court_id = str(data.get("court_id", room.court_id))[:40]
             pts = int(data.get("match_points", room.match_points))
             room.match_points = pts if pts in (7, 9, 11, 21) else 11
@@ -528,7 +553,7 @@ class RelayHub:
             return
 
         if msg_type == "start_match":
-            if peer.peer_id != room.host_peer_id or len(room.peers) < 2:
+            if peer.peer_id != room.host_peer_id or room.in_match or len(room.peers) < 2:
                 return
             room.in_match = True
             launch_msg = {
@@ -565,7 +590,7 @@ class RelayHub:
         #   route_mode == 0: Client -> Room Host only
         #   route_mode == 1: Host -> All OTHER peers in room
         #   route_mode == 2: Any peer -> ALL peers in room (including sender)
-        if len(raw) < 6 or not peer.room_code:
+        if len(raw) < 6 or len(raw) > 65536 or not peer.room_code:
             return
         room = self.rooms.get(peer.room_code)
         if not room:
@@ -645,6 +670,11 @@ class GuestAuthReq(BaseModel):
     display_name: str = Field(default="YunaPlayer", min_length=1, max_length=32)
 
 
+class LockerUpdateReq(BaseModel):
+    category: str = Field(min_length=1, max_length=24)
+    item_id: str = Field(min_length=1, max_length=64)
+
+
 class MatchReportReq(BaseModel):
     mode_id: str = "1v1"
     court_id: str = "indoor_maple"
@@ -671,13 +701,13 @@ def health() -> dict[str, Any]:
 
 @app.get("/index.service.worker.js")
 def nuke_stale_service_worker() -> HTMLResponse:
-    # Auto-purge any stale Godot PWA Service Worker cache on phones/PCs so players ALWAYS load the latest v2.2 index.pck!
+    # Auto-purge any stale Godot PWA Service Worker cache on phones/PCs so players ALWAYS load the latest index.pck!
     js = (
         "self.addEventListener('install',()=>self.skipWaiting());"
         "self.addEventListener('activate',e=>e.waitUntil("
         "caches.keys().then(ks=>Promise.all(ks.map(k=>caches.delete(k))))"
         ".then(()=>self.registration.unregister())"
-        ".then(()=>self.clients.matchAll({type:'window'})).then(cs=>cs.forEach(c=>c.navigate(c.url)))));"
+        ".then(()=>self.clients.matchAll({type:'window'})).then(cs=>cs.forEach(c=>{try{c.navigate(c.url);}catch(_){}}))));"
     )
     return HTMLResponse(content=js, media_type="application/javascript", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
@@ -812,24 +842,58 @@ def get_public_rooms() -> dict[str, Any]:
 @app.post("/v1/auth/guest")
 def auth_guest(req: GuestAuthReq) -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(SQLITE_PATH) as conn:
+    clean_name = req.display_name.strip()[:20] or "YunaPlayer"
+    with _DB_LOCK, closing(_db_connect()) as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute("SELECT * FROM players WHERE device_id = ?", (req.device_id,))
         row = cur.fetchone()
         if not row:
             conn.execute(
                 "INSERT INTO players (device_id, display_name, updated_at) VALUES (?, ?, ?)",
-                (req.device_id, req.display_name[:20], now),
+                (req.device_id, clean_name, now),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM players WHERE device_id = ?", (req.device_id,)).fetchone()
+        elif clean_name != row["display_name"] and (clean_name != "YunaPlayer" or row["display_name"] == ""):
+            conn.execute(
+                "UPDATE players SET display_name = ?, updated_at = ? WHERE device_id = ?",
+                (clean_name, now, req.device_id),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM players WHERE device_id = ?", (req.device_id,)).fetchone()
         return {"access_token": req.device_id, "token_type": "bearer", "profile": _db_row_to_profile(row)}
 
 
+@app.post("/v1/locker/equip")
+@app.post("/v1/locker/purchase")
+def locker_sync(
+    req: LockerUpdateReq,
+    authorization: str = Header(default=""),
+) -> dict[str, Any]:
+    eff_device = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+    if not eff_device:
+        raise HTTPException(status_code=401, detail="Missing token")
+    col_map = {"outfits": "outfit_id", "rackets": "racket_id", "courts": "court_id"}
+    col = col_map.get(req.category)
+    if not col:
+        raise HTTPException(status_code=400, detail="Invalid category")
+    now = datetime.now(timezone.utc).isoformat()
+    with _DB_LOCK, closing(_db_connect()) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "INSERT OR IGNORE INTO players (device_id, display_name, updated_at) VALUES (?, ?, ?)",
+            (eff_device, "YunaPlayer", now),
+        )
+        conn.execute(f"UPDATE players SET {col} = ?, updated_at = ? WHERE device_id = ?", (req.item_id[:48], now, eff_device))
+        conn.commit()
+        row = conn.execute("SELECT * FROM players WHERE device_id = ?", (eff_device,)).fetchone()
+        return _db_row_to_profile(row)
+
+
 @app.get("/v1/leaderboard")
 def leaderboard(mode_id: str = Query(default="1v1"), limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
     col = "mmr_2v2" if mode_id == "2v2" else "mmr_1v1"
-    with sqlite3.connect(SQLITE_PATH) as conn:
+    with closing(_db_connect()) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             f"SELECT display_name, level, {col} AS mmr, wins, losses FROM players ORDER BY {col} DESC LIMIT ?",
@@ -854,7 +918,7 @@ def report_match(
     mmr_delta = 24 if req.won else -14
     col = "mmr_2v2" if req.mode_id == "2v2" else "mmr_1v1"
     now = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(SQLITE_PATH) as conn:
+    with _DB_LOCK, closing(_db_connect()) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute(
             "INSERT OR IGNORE INTO players (device_id, display_name, updated_at) VALUES (?, ?, ?)",
@@ -888,12 +952,14 @@ async def websocket_online_endpoint(ws: WebSocket) -> None:
             if msg["type"] == "websocket.disconnect":
                 break
             if msg.get("text") is not None:
-                try:
-                    data = json.loads(msg["text"])
-                    if isinstance(data, dict):
-                        await hub.handle_json(peer, data)
-                except json.JSONDecodeError:
-                    pass
+                raw_text = msg["text"]
+                if len(raw_text) <= 16384:
+                    try:
+                        data = json.loads(raw_text)
+                        if isinstance(data, dict):
+                            await hub.handle_json(peer, data)
+                    except json.JSONDecodeError:
+                        pass
             elif msg.get("bytes") is not None:
                 await hub.handle_binary(peer, msg["bytes"])
     except WebSocketDisconnect:
@@ -931,4 +997,4 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", os.getenv("BADMINTON_ONLINE_PORT", "8765")))
     print(f"[BadmintonGlobalServer] Listening on 0.0.0.0:{port} (WebSocket /ws + REST /health)")
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning", proxy_headers=True, forwarded_allow_ips="*")

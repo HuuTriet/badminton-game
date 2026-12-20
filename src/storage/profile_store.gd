@@ -52,7 +52,7 @@ var data: Dictionary = {
 		],
 		"rackets": [
 			"solar_flame", "aero_swift", "phantom_carbon", "dragon_gold",
-			"glacier_edge", "plasma_volt", "sakura_fan", "phoenix_crest",
+			"glacier_edge", "plasma_volt", "sakura_bloom", "imperial_phoenix",
 		],
 		"courts": [
 			"indoor_maple", "sunset_beach", "tokyo_night", "kyoto_sakura", "cyber_dome",
@@ -93,7 +93,7 @@ func _ensure_expanded_defaults() -> void:
 			c_list.append(cid)
 	unlocked["courts"] = c_list
 	var r_list: Array = unlocked.get("rackets", [])
-	for rid: String in ["solar_flame", "aero_swift", "glacier_edge", "plasma_volt", "sakura_fan", "phoenix_crest"]:
+	for rid: String in ["solar_flame", "aero_swift", "glacier_edge", "plasma_volt", "sakura_bloom", "imperial_phoenix"]:
 		if not r_list.has(rid):
 			r_list.append(rid)
 	unlocked["rackets"] = r_list
@@ -168,19 +168,8 @@ func owns_item(category: String, item_id: String) -> bool:
 
 
 func unlock_and_equip(category: String, item_id: String, price: int) -> void:
-	if is_online:
-		var res: Dictionary
-		if owns_item(category, item_id):
-			res = await BackendClient.equip_item(category, item_id)
-		else:
-			res = await BackendClient.purchase_item(category, item_id)
-		if res["ok"]:
-			data = res["data"]
-			_ensure_expanded_defaults()
-			_save_offline_profile()
-			profile_updated.emit()
-			return
-
+	# Always apply immediately & synchronously so Lobby Hero Switcher & Online Loadout Sync NEVER lag by 1 click!
+	var was_owned := owns_item(category, item_id)
 	var unlocked: Dictionary = data.get("unlocked", {})
 	var list: Array = unlocked.get(category, [])
 	if not list.has(item_id):
@@ -203,6 +192,16 @@ func unlock_and_equip(category: String, item_id: String, price: int) -> void:
 	data["equipped"] = eq
 	_save_offline_profile()
 	profile_updated.emit()
+
+	if is_online:
+		_sync_locker_to_backend(category, item_id, was_owned)
+
+
+func _sync_locker_to_backend(category: String, item_id: String, was_owned: bool) -> void:
+	if was_owned:
+		await BackendClient.equip_item(category, item_id)
+	else:
+		await BackendClient.purchase_item(category, item_id)
 
 
 func unlock_achievement(ach_id: String) -> bool:
@@ -239,6 +238,11 @@ func set_display_name(new_name: String) -> void:
 	data["display_name"] = clean
 	_save_offline_profile()
 	profile_updated.emit()
+	var om := get_node_or_null("/root/OnlineManager")
+	if om != null and om.has_method("sync_profile_name"):
+		om.sync_profile_name(clean)
+	if is_online:
+		BackendClient.authenticate_guest(UserSettings.device_id, clean)
 
 
 func record_peak_speed(kmh: int) -> void:
@@ -290,8 +294,21 @@ func record_match_result(mode_id: String, court_id: String, score_a: int, score_
 	if is_online:
 		var dur := maxi(1, int(Time.get_unix_time_from_system()) - _match_start_unix)
 		var res := await BackendClient.report_match(mode_id, court_id, score_a, score_b, won, _match_smashes, _match_drops, dur)
-		if res["ok"]:
-			data = res["data"]
+		if res["ok"] and res["data"] is Dictionary:
+			# Merge server progression WITHOUT wiping local equipped hero/racket/court, custom name, unlocked items, trophies, or achievements!
+			var srv := res["data"] as Dictionary
+			data["level"] = maxi(int(data.get("level", 1)), int(srv.get("level", 1)))
+			data["xp"] = maxi(int(data.get("xp", 0)), int(srv.get("xp", 0)))
+			data["coins"] = maxi(int(data.get("coins", 0)), int(srv.get("coins", 0)))
+			data["mmr"] = int(srv.get("mmr", data.get("mmr", 1000)))
+			var local_stats: Dictionary = data.get("stats", {})
+			var srv_stats: Dictionary = srv.get("stats", {}) if srv.get("stats", {}) is Dictionary else {}
+			local_stats["matches_played"] = maxi(int(local_stats.get("matches_played", 0)) + 1, int(srv_stats.get("matches_played", 0)))
+			local_stats["wins"] = maxi(int(local_stats.get("wins", 0)) + (1 if won else 0), int(srv_stats.get("wins", 0)))
+			local_stats["losses"] = maxi(int(local_stats.get("losses", 0)) + (0 if won else 1), int(srv_stats.get("losses", 0)))
+			local_stats["smashes"] = maxi(int(local_stats.get("smashes", 0)), int(srv_stats.get("smashes", 0)))
+			local_stats["drops"] = maxi(int(local_stats.get("drops", 0)), int(srv_stats.get("drops", 0)))
+			data["stats"] = local_stats
 			_ensure_expanded_defaults()
 			_save_offline_profile()
 			profile_updated.emit()

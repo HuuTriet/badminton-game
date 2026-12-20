@@ -2210,14 +2210,17 @@ func _on_online_peer_left(peer_name: String) -> void:
 	hud.flash_toast("%s ĐÃ RỜI TRẬN!" % peer_name.to_upper(), 2.8, Color(1.0, 0.42, 0.36))
 	# Prevent frozen dead matches when opponent or host disconnects in 1v1!
 	if not _is_dedicated_host and hud != null and not hud.is_result_open():
-		var is_host_drop := peer_name == "Chủ phòng" or peer_name == "Máy chủ Online" or _is_online_client
+		var lost_server := peer_name == "Máy chủ Online"
+		var is_host_drop := lost_server or peer_name == "Chủ phòng" or _is_online_client
 		if mode != null and (not mode.is_doubles() or is_host_drop):
 			_abort_cinematic()
 			Engine.time_scale = 1.0
 			if rules != null:
 				rules.phase = MatchRules.Phase.MATCH_OVER
+			# If local connection dropped -> loss; if opponent (even the Host!) rage-quit -> remaining player wins!
+			var local_won := not lost_server
 			hud.show_match_result({
-				"won": not is_host_drop,
+				"won": local_won,
 				"sets_home": rules.sets[_local_team] if rules != null else 0,
 				"sets_away": rules.sets[1 - _local_team] if rules != null else 0,
 				"score_home": rules.scores[_local_team] if rules != null else 0,
@@ -2227,8 +2230,8 @@ func _on_online_peer_left(peer_name: String) -> void:
 				"max_rally": _max_rally_hits,
 				"skills": _skills_used,
 				"peak_speed": _peak_speed_kmh,
-				"coins_gain": 25 if is_host_drop else 60,
-				"xp_gain": 30 if is_host_drop else 75,
+				"coins_gain": 60 if local_won else 25,
+				"xp_gain": 75 if local_won else 30,
 				"is_tournament": false,
 				"is_champion": false,
 				"is_online": true,

@@ -99,7 +99,7 @@ func _build_layout() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top_bar.add_child(spacer)
 
-	var ver_lbl := UIPalette.make_label("v2.2", 12, UIPalette.ACCENT_CYAN, &"extrabold")
+	var ver_lbl := UIPalette.make_label("v2.3", 12, UIPalette.ACCENT_CYAN, &"extrabold")
 	ver_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	top_bar.add_child(ver_lbl)
 

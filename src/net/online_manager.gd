@@ -184,6 +184,20 @@ func find_peer_for_slot(team: int, role: int) -> Dictionary:
 # 1. GLOBAL CLOUD WEBSOCKET TRANSPORT (ALL NETWORKS, ALL DEVICES, WEB/4G/PC!)
 # ==============================================================================
 
+func _is_raw_ipv4_host(host_str: String) -> bool:
+	var host := host_str.split("/", false, 1)[0].split(":", false, 1)[0]
+	var parts := host.split(".")
+	if parts.size() != 4:
+		return false
+	for p: String in parts:
+		if not p.is_valid_int():
+			return false
+		var n := int(p)
+		if n < 0 or n > 255:
+			return false
+	return true
+
+
 func normalize_ws_url(raw: String) -> String:
 	var s := raw.strip_edges()
 	if PlatformProfile.is_web() and (s == "" or s.contains("127.0.0.1") or s.contains("localhost")):
@@ -197,7 +211,7 @@ func normalize_ws_url(raw: String) -> String:
 	elif s.begins_with("http://"):
 		s = "ws://" + s.substr(7)
 	elif not s.begins_with("ws://") and not s.begins_with("wss://"):
-		if s.contains("127.0.0.1") or s.contains("localhost") or s.begins_with("192.168.") or s.begins_with("10."):
+		if s.contains("127.0.0.1") or s.contains("localhost") or _is_raw_ipv4_host(s):
 			s = "ws://" + s
 		else:
 			s = "wss://" + s
@@ -945,6 +959,28 @@ func _broadcast_lobby_state() -> void:
 # ==============================================================================
 # 3. UNIFIED PUBLIC LOBBY ACTIONS (WORKS ON BOTH CLOUD WS & LAN ENET!)
 # ==============================================================================
+
+func sync_profile_name(new_name: String) -> void:
+	if not is_online_active or new_name.strip_edges() == "":
+		return
+	if transport == Transport.CLOUD_WS and is_cloud_connected():
+		if is_in_room():
+			_ws_send_json({
+				"t": "update_loadout",
+				"outfit_id": ProfileStore.get_equipped_outfit_id(),
+				"racket_id": ProfileStore.get_equipped_racket_id(),
+				"name": new_name,
+			})
+		else:
+			_ws_send_json({
+				"t": "hello",
+				"name": new_name,
+				"outfit_id": ProfileStore.get_equipped_outfit_id(),
+				"racket_id": ProfileStore.get_equipped_racket_id(),
+				"mmr": int(ProfileStore.data.get("mmr", 1000)),
+				"platform": PlatformProfile.profile_name(),
+			})
+
 
 func update_my_loadout(outfit_id: String, racket_id: String) -> void:
 	if not is_online_active:

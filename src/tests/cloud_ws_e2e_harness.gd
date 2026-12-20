@@ -85,9 +85,16 @@ func _ready() -> void:
 	OnlineManager.return_to_lobby_received.connect(_on_return_lobby)
 
 	if _role == "host":
+		assert(OnlineManager.normalize_ws_url("103.82.12.34:8080") == "ws://103.82.12.34:8080/ws", "Raw VPS IPv4 must default to ws://")
+		assert(OnlineManager.normalize_ws_url("172.16.0.5:8765") == "ws://172.16.0.5:8765/ws", "Private IPv4 must default to ws://")
+		assert(OnlineManager.normalize_ws_url("play.myvps.vn") == "wss://play.myvps.vn/ws", "Domain must default to wss://")
+		assert(OnlineManager.normalize_ws_url("http://play.myvps.vn:8080") == "ws://play.myvps.vn:8080/ws", "Explicit http:// must stay ws://")
+		assert(ProfileStore.owns_item("rackets", "sakura_bloom") and ProfileStore.owns_item("rackets", "imperial_phoenix"), "CatalogDB racket IDs must match ProfileStore")
 		ProfileStore.unlock_and_equip("outfits", "emperor_kuro", 0)
+		assert(ProfileStore.get_equipped_outfit_id() == "emperor_kuro", "unlock_and_equip must update equipped hero synchronously!")
 	else:
 		ProfileStore.unlock_and_equip("outfits", "frost_yuki", 0)
+		assert(ProfileStore.get_equipped_outfit_id() == "frost_yuki", "unlock_and_equip must update equipped hero synchronously!")
 
 	OnlineManager.connect_cloud(_ws_url, false, false)
 	print("[CLOUD-E2E-%s] Connecting to %s (platform=%s)" % [_role.to_upper(), _ws_url, PlatformProfile.profile_name()])
