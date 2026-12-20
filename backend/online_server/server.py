@@ -629,8 +629,8 @@ async def add_web_coop_coep_headers(request, call_next):
     if not request.url.path.startswith("/ws"):
         response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         response.headers.setdefault("Cross-Origin-Embedder-Policy", "require-corp")
-        if request.url.path in ("/", "/index.html", "/index.pck", "/index.js"):
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        if request.url.path in ("/", "/index.html", "/index.pck", "/index.js", "/index.service.worker.js"):
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return response
 
 
@@ -665,6 +665,19 @@ def health() -> dict[str, Any]:
         "queue_2v2": len(hub.queues["2v2"]),
         "web_client_ready": (WEB_DIST_DIR / "index.html").exists(),
     }
+
+
+@app.get("/index.service.worker.js")
+def nuke_stale_service_worker() -> HTMLResponse:
+    # Auto-purge any stale Godot PWA Service Worker cache on phones/PCs so players ALWAYS load the latest v2.2 index.pck!
+    js = (
+        "self.addEventListener('install',()=>self.skipWaiting());"
+        "self.addEventListener('activate',e=>e.waitUntil("
+        "caches.keys().then(ks=>Promise.all(ks.map(k=>caches.delete(k))))"
+        ".then(()=>self.registration.unregister())"
+        ".then(()=>self.clients.matchAll({type:'window'})).then(cs=>cs.forEach(c=>c.navigate(c.url)))));"
+    )
+    return HTMLResponse(content=js, media_type="application/javascript", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
 @app.get("/download", response_class=HTMLResponse)

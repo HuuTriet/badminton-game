@@ -5,14 +5,34 @@ var value: Vector2 = Vector2.ZERO
 var is_pressed: bool = false
 var _touch_id: int = -1
 var _max_r: float = 64.0
+var _used_touch: bool = false
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
 
+func _input(event: InputEvent) -> void:
+	if not is_pressed:
+		return
+	if event is InputEventScreenTouch:
+		var ev := event as InputEventScreenTouch
+		if not ev.pressed and ev.index == _touch_id:
+			_reset()
+	elif event is InputEventScreenDrag:
+		var dg := event as InputEventScreenDrag
+		if dg.index == _touch_id:
+			var local_p := get_global_transform_with_canvas().affine_inverse() * dg.position
+			_update_knob(local_p)
+	elif not _used_touch and event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+			_reset()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
+		_used_touch = true
 		var ev := event as InputEventScreenTouch
 		if ev.pressed and _touch_id == -1:
 			_touch_id = ev.index
@@ -27,7 +47,7 @@ func _gui_input(event: InputEvent) -> void:
 		if dg.index == _touch_id:
 			_update_knob(dg.position)
 			accept_event()
-	elif event is InputEventMouseButton:
+	elif not _used_touch and event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
@@ -36,7 +56,7 @@ func _gui_input(event: InputEvent) -> void:
 			else:
 				_reset()
 			accept_event()
-	elif event is InputEventMouseMotion and is_pressed:
+	elif not _used_touch and event is InputEventMouseMotion and is_pressed:
 		_update_knob((event as InputEventMouseMotion).position)
 		accept_event()
 

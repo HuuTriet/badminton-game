@@ -287,29 +287,35 @@ static func solve_guaranteed_serve_velocity(
 		"z_min": -mode.get_serve_back_z() if start.z > 0.0 else MatchModeData.SHORT_SERVICE_LINE,
 		"z_max": -MatchModeData.SHORT_SERVICE_LINE if start.z > 0.0 else mode.get_serve_back_z(),
 	}
-	var goal_x := clampf(target_xz.x, float(box["x_min"]) + 0.18, float(box["x_max"]) - 0.18)
-	var goal_z := clampf(target_xz.y, float(box["z_min"]) + 0.22, float(box["z_max"]) - 0.22)
+	var goal_x := clampf(target_xz.x, float(box["x_min"]) + 0.22, float(box["x_max"]) - 0.22)
+	var goal_z := clampf(target_xz.y, float(box["z_min"]) + 0.26, float(box["z_max"]) - 0.26)
 	var aim_x := goal_x
 	var aim_z := goal_z
 	var best_v := Vector3.ZERO
-	var cur_margin := net_margin
+	var cur_margin := maxf(net_margin, 0.26)
 
-	for _iter: int in range(6):
+	for _iter: int in range(8):
 		var target := Vector3(aim_x, physics.shuttle_radius, aim_z)
 		var v := solve_shot_velocity(start, target, flight_time, physics, 1.0, 0.0)
 		v = ensure_net_clearance(start, target, v, flight_time, physics, mode, 1.0, cur_margin)
 		best_v = v
-		var pred := predict_landing(start, v, mode, physics, 1.0, rules)
+		var pred := predict_landing(start, v, mode, physics, 1.0, null)
 		var lp: Vector3 = pred["pos"]
 		var hit_net: bool = bool(pred["hit_net"])
 		if hit_net:
-			cur_margin += 0.16
+			cur_margin += 0.18
 			continue
+		var in_serve_box := (
+			lp.x >= float(box["x_min"]) + 0.08
+			and lp.x <= float(box["x_max"]) - 0.08
+			and lp.z >= float(box["z_min"]) + 0.08
+			and lp.z <= float(box["z_max"]) - 0.08
+		)
 		var err_x := goal_x - lp.x
 		var err_z := goal_z - lp.z
-		if bool(pred["in_bounds"]) and absf(err_x) < 0.16 and absf(err_z) < 0.20:
+		if in_serve_box and absf(err_x) < 0.18 and absf(err_z) < 0.22:
 			return v
-		aim_x = clampf(aim_x + err_x * 0.72, float(box["x_min"]) - 0.4, float(box["x_max"]) + 0.4)
+		aim_x = clampf(aim_x + err_x * 0.72, float(box["x_min"]) - 0.45, float(box["x_max"]) + 0.45)
 		aim_z = aim_z + err_z * 0.72
 		if start.z > 0.0:
 			aim_z = clampf(aim_z, -mode.court_half_length - 0.5, -1.2)

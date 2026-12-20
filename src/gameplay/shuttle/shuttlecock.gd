@@ -473,8 +473,8 @@ func step_physics(dt: float, mode: MatchModeData, rules: MatchRules = null) -> v
 		velocity.y = v_term + (velocity.y - v_term) * dy
 		var next_pos := step_prev + (prev_v + velocity) * 0.5 * sub_dt
 
-		# Exact Swept Segment-vs-Net-Plane Collision (zero double-trigger spam, zero false bounces!)
-		if not is_serve_toss and _net_hit_cooldown <= 0.0:
+		# Exact Swept Segment-vs-Net-Plane Collision (Host-authoritative in Online matches — Clients wait for EVENT_NET_CLIP!)
+		if not is_serve_toss and not online_client_mode and _net_hit_cooldown <= 0.0:
 			var nc := ShuttleSolver.resolve_net_crossing(step_prev, next_pos, velocity, mode, _physics)
 			var ev: StringName = nc["event"]
 			if ev != &"none":

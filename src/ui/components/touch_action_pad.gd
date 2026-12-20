@@ -16,14 +16,37 @@ var _active_touch_id: int = -1
 var _is_down: bool = false
 var _start_pos: Vector2 = Vector2.ZERO
 var _drag_dx: float = 0.0
+var _used_touch: bool = false
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
 
+func _input(event: InputEvent) -> void:
+	# Track release & drag globally once pressed so sliding finger off button NEVER freezes Mobile touch controls!
+	if not _is_down:
+		return
+	if event is InputEventScreenTouch:
+		var ev := event as InputEventScreenTouch
+		if not ev.pressed and ev.index == _active_touch_id:
+			_active_touch_id = -1
+			_finish_press()
+	elif event is InputEventScreenDrag:
+		var dg := event as InputEventScreenDrag
+		if dg.index == _active_touch_id:
+			var local_p := get_global_transform_with_canvas().affine_inverse() * dg.position
+			_drag_dx = clampf(local_p.x - _start_pos.x, -SWIPE_MAX_PX, SWIPE_MAX_PX)
+			queue_redraw()
+	elif not _used_touch and event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+			_finish_press()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
+		_used_touch = true
 		var ev := event as InputEventScreenTouch
 		if ev.pressed and _active_touch_id == -1:
 			_active_touch_id = ev.index
@@ -39,7 +62,7 @@ func _gui_input(event: InputEvent) -> void:
 			_drag_dx = clampf(dg.position.x - _start_pos.x, -SWIPE_MAX_PX, SWIPE_MAX_PX)
 			queue_redraw()
 			accept_event()
-	elif event is InputEventMouseButton:
+	elif not _used_touch and event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
@@ -47,7 +70,7 @@ func _gui_input(event: InputEvent) -> void:
 			elif _is_down:
 				_finish_press()
 			accept_event()
-	elif event is InputEventMouseMotion and _is_down:
+	elif not _used_touch and event is InputEventMouseMotion and _is_down:
 		_drag_dx = clampf((event as InputEventMouseMotion).position.x - _start_pos.x, -SWIPE_MAX_PX, SWIPE_MAX_PX)
 		queue_redraw()
 		accept_event()

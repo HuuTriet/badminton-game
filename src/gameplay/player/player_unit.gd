@@ -1359,7 +1359,10 @@ func _begin_serve_toss(shot_kind: StringName, aim_world: Vector2, has_aim: bool,
 	_swing_is_lunge = false
 	_swing_skill_id = &""
 	var fz := -1.0 if team == 0 else 1.0
-	shuttle.launch_serve_toss(Vector3(0.28 * (1.0 if team == 0 else -1.0), 1.95, fz * 0.26))
+	var forward_sign := 1.0 if team == 0 else -1.0
+	# Guarantee shuttle starts right in server's hand even if serve triggered on the very first reset frame!
+	shuttle.global_position = global_position + Vector3(-0.22 * forward_sign, 0.96, fz * 0.44)
+	shuttle.launch_serve_toss(Vector3(0.28 * forward_sign, 1.95, fz * 0.26))
 	if is_human:
 		slowmo_requested.emit(0.65, 0.22, 0.28)
 
@@ -1609,9 +1612,16 @@ func _resolve_target_xz(mode: MatchModeData, rules: MatchRules, shot_kind: Strin
 
 func _execute_serve_contact(shuttle: Shuttlecock, mode: MatchModeData, rules: MatchRules) -> void:
 	var target_xz := _resolve_target_xz(mode, rules, _swing_kind, true)
-	var tf := 0.84 if _swing_kind == &"drop" else 1.24
+	var tf := 0.86 if _swing_kind == &"drop" else 1.24
 	var contact_pos := shuttle.global_position
-	var margin := 0.20 if _swing_kind == &"drop" else 0.36
+	# Safeguard contact height & half-court Z so lag/frame-rate jitter can NEVER launch a serve from floor or net!
+	contact_pos.y = clampf(contact_pos.y, 1.08, 1.45)
+	if team == 0:
+		contact_pos.z = maxf(contact_pos.z, 1.45)
+	else:
+		contact_pos.z = minf(contact_pos.z, -1.45)
+	shuttle.global_position = contact_pos
+	var margin := 0.28 if _swing_kind == &"drop" else 0.42
 	var v := ShuttleSolver.solve_guaranteed_serve_velocity(contact_pos, target_xz, tf, _physics, mode, rules, margin)
 	shuttle_struck.emit(self, contact_pos, v, _swing_kind, 1.0, false, &"", 0.0, -1.0, 1.0, false, "", -1.0, -1.0, 1.0)
 
@@ -1634,7 +1644,7 @@ func _execute_rally_contact(shuttle: Shuttlecock, mode: MatchModeData, rules: Ma
 		is_perfect = true
 		shot_tag = "NET KILL!"
 	elif shot == &"smash":
-		var can_smash := (is_jump and shuttle.global_position.y >= 1.02) or shuttle.global_position.y >= 1.26
+		var can_smash := (is_jump and shuttle.global_position.y >= 1.02) or shuttle.global_position.y >= 1.56
 		if can_smash:
 			tf = 0.27 if is_jump else 0.36
 			drag_sc = 0.55 if is_jump else 0.72

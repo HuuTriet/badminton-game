@@ -704,7 +704,7 @@ func _setup_serve_positions() -> void:
 	for p: PlayerUnit in _players:
 		p.reset_to(rules.get_player_serve_position(p.team, p.role_index))
 		if online_match:
-			p.hit_cooldown = 0.24
+			p.hit_cooldown = 0.14
 
 	var target_box := rules.get_valid_serve_box() if rules.serving_team == _local_team else {}
 	var human_stand_box := rules.get_player_serve_box(_human_player.team, _human_player.role_index, 0.0) if _human_player != null else {}

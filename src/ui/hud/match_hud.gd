@@ -1184,10 +1184,12 @@ func _build_broadcast_overlays(root: Control) -> void:
 
 	var vs_box := PanelContainer.new()
 	vs_box.custom_minimum_size = Vector2(760.0, 196.0)
+	vs_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vs_box.add_theme_stylebox_override("panel", UIPalette.make_glass_card(Color(1.0, 0.78, 0.24, 0.80), 22))
 	vs_center.add_child(vs_box)
 
 	var vsp := MarginContainer.new()
+	vsp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vsp.add_theme_constant_override("margin_left", 24)
 	vsp.add_theme_constant_override("margin_right", 24)
 	vsp.add_theme_constant_override("margin_top", 16)
