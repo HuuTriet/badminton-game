@@ -42,10 +42,17 @@ var _jumbo_sub_lbl: Label3D
 var _jumbo_banner_lbl: Label3D
 var _jumbo_banner_timer: float = 0.0
 
-# Animated Arena Environmental Details (Kyoto falling sakura petals + Cyber Dome spinning holo rings!)
+# Animated Arena Environmental Details (Kyoto petals, Cyber Dome rings, Christmas Concert snow/equalizer/spotlights!)
 var _sakura_petals: Array[MeshInstance3D] = []
 var _sakura_seeds: Array[Vector4] = []
 var _cyber_rings: Array[MeshInstance3D] = []
+var _xmas_snow_mm: MultiMesh = null
+var _xmas_snow_seeds: Array[Vector4] = []
+var _xmas_eq_bars: Array[Node3D] = []
+var _xmas_stars: Array[MeshInstance3D] = []
+var _xmas_sweeps: Array[Node3D] = []
+var _xmas_sweep_base_z: Array[float] = []
+var _xmas_smooth: bool = false
 
 
 func step_crowd(real_dt: float, shuttle_pos: Vector3, rally_hits: int) -> void:
@@ -120,6 +127,40 @@ func step_arena(real_dt: float, shuttle_pos: Vector3, rally_hits: int) -> void:
 			rg.rotate_y(dt * 0.42 * dir * spin_boost)
 			rg.rotation.x = sin(_arena_time * 0.7 + float(i) * 1.6) * 0.06
 
+	# Animate Christmas Concert Stage: 3D Equalizer Bars, Rotating Tree Stars, Sweeping Spotlights & GPU-Instanced Snow!
+	if not _xmas_eq_bars.is_empty():
+		var beat := _arena_time * 6.4 # ~122 BPM festive concert groove!
+		var hype_mul := 1.65 if _hype_timer > 0.0 else (1.0 + clampf(float(rally_hits) * 0.06, 0.0, 0.42))
+		for i: int in range(_xmas_eq_bars.size()):
+			var bar := _xmas_eq_bars[i]
+			var wave := 0.35 + 0.65 * absf(sin(beat + float(i) * 0.62) * cos(beat * 0.45 + float(i) * 0.31))
+			var target_sy := clampf(wave * hype_mul, 0.22, 1.85)
+			bar.scale.y = lerpf(bar.scale.y, target_sy, 1.0 - exp(-14.0 * dt))
+
+	if not _xmas_stars.is_empty():
+		for i: int in range(_xmas_stars.size()):
+			var st := _xmas_stars[i]
+			st.rotate_y(dt * (1.25 if i % 2 == 0 else -1.25))
+			var pulse := 1.0 + sin(_arena_time * 3.8 + float(i) * 1.5) * 0.09
+			st.scale = Vector3.ONE * pulse
+
+	if not _xmas_sweeps.is_empty():
+		for i: int in range(_xmas_sweeps.size()):
+			var sw := _xmas_sweeps[i]
+			var spd := 1.15 if _hype_timer > 0.0 else 0.58
+			sw.rotation.z = _xmas_sweep_base_z[i] + sin(_arena_time * spd + float(i) * 1.65) * 0.24
+
+	if _xmas_snow_mm != null and not _xmas_snow_seeds.is_empty():
+		var active_flakes := mini(_xmas_snow_seeds.size(), 44 if _xmas_smooth else _xmas_snow_seeds.size())
+		_xmas_snow_mm.visible_instance_count = active_flakes
+		for i: int in range(active_flakes):
+			var sd := _xmas_snow_seeds[i]
+			var fy := fposmod(sd.y - _arena_time * sd.w, 10.6) + 0.22
+			var fx := sd.x + sin(_arena_time * 0.95 + sd.z * 0.7) * 0.65
+			var fz := sd.z + cos(_arena_time * 0.75 + sd.x * 0.5) * 0.48
+			var sz := 0.75 + 0.35 * sin(_arena_time * 2.4 + float(i))
+			_xmas_snow_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sz), Vector3(fx, fy, fz)))
+
 
 func update_jumbotron(score_left: int, score_right: int, sub_text: String, banner_text: String = "", accent_col: Color = Color(0.24, 0.94, 1.0)) -> void:
 	if _jumbo_score_lbl != null:
@@ -170,6 +211,7 @@ func trigger_umpire_signal(kind: StringName, team: int = 0, duration: float = 1.
 
 
 func set_smooth_quality(enabled: bool) -> void:
+	_xmas_smooth = enabled
 	if _crowd != null:
 		_crowd.smooth_mode = enabled
 
@@ -181,6 +223,12 @@ func rebuild(mode: MatchModeData, court_cfg: Dictionary, physics: BadmintonPhysi
 	_sakura_petals.clear()
 	_sakura_seeds.clear()
 	_cyber_rings.clear()
+	_xmas_snow_mm = null
+	_xmas_snow_seeds.clear()
+	_xmas_eq_bars.clear()
+	_xmas_stars.clear()
+	_xmas_sweeps.clear()
+	_xmas_sweep_base_z.clear()
 	_net_mat = null
 	_net_top_tape = null
 	_jumbo_score_lbl = null
@@ -222,11 +270,15 @@ func rebuild(mode: MatchModeData, court_cfg: Dictionary, physics: BadmintonPhysi
 
 	# Outer court dark accent apron border frame for broadcast tournament crispness
 	if cid != "sunset_beach":
-		var apron_col := Color(0.07, 0.14, 0.24) if cid != "tokyo_night" else Color(0.05, 0.08, 0.18)
+		var apron_col := Color(0.07, 0.14, 0.24)
+		if cid == "tokyo_night":
+			apron_col = Color(0.05, 0.08, 0.18)
+		elif cid == "christmas_concert":
+			apron_col = Color(0.46, 0.08, 0.14)
 		for sx: float in [-1.0, 1.0]:
-			_add_box(Vector3(0.55, 0.010, hl * 2.0 + 1.1), Vector3(sx * (hw + 0.30), 0.008, 0.0), apron_col, 0.50)
+			_add_box(Vector3(0.55, 0.010, hl * 2.0 + 1.1), Vector3(sx * (hw + 0.30), 0.008, 0.0), apron_col, 0.46)
 		for sz: float in [-1.0, 1.0]:
-			_add_box(Vector3(hw * 2.0 + 1.1, 0.010, 0.55), Vector3(0.0, 0.008, sz * (hl + 0.30)), apron_col, 0.50)
+			_add_box(Vector3(hw * 2.0 + 1.1, 0.010, 0.55), Vector3(0.0, 0.008, sz * (hl + 0.30)), apron_col, 0.46)
 
 	# Official BWF Badminton Court Lines
 	for sx: float in [-1.0, 1.0]:
@@ -313,6 +365,8 @@ func rebuild(mode: MatchModeData, court_cfg: Dictionary, physics: BadmintonPhysi
 		_build_kyoto_sakura_scenery(hw, hl, far_sign)
 	elif cid == "cyber_dome":
 		_build_cyber_dome_scenery(hw, hl, far_sign)
+	elif cid == "christmas_concert":
+		_build_christmas_concert_scenery(hw, hl, far_sign)
 	else:
 		_build_indoor_gym(hw, hl, cid == "tokyo_night", far_sign)
 
@@ -535,6 +589,327 @@ func _build_cyber_dome_scenery(hw: float, hl: float, far_sign: float = -1.0) -> 
 		inst.position = Vector3(0.0, float(ring_cfg[1]), 0.0)
 		_geometry_root.add_child(inst)
 		_cyber_rings.append(inst)
+
+
+func _build_christmas_concert_scenery(hw: float, hl: float, far_sign: float = -1.0) -> void:
+	# GRAND WINTER CHRISTMAS CONCERT DOME:
+	# Midnight-sapphire concert hall + illuminated gold-crimson truss arch + 14 live 3D audio equalizer pillars +
+	# twin towering snow-dusted Christmas trees with rotating golden star toppers & wrapped gifts +
+	# GPU-instanced twinkling fairy-light garlands + sweeping concert spotlights + gentle 3D snowfall!
+	var gold := Color(1.0, 0.80, 0.28)
+	var crimson := Color(0.95, 0.18, 0.28)
+	var ice_cyan := Color(0.32, 0.90, 1.0)
+	var snow_white := Color(0.94, 0.97, 1.0)
+	var pine_dark := Color(0.07, 0.36, 0.24)
+	var pine_mid := Color(0.10, 0.46, 0.30)
+	_led_base_color = gold
+
+	var perim_x := hw + 3.15
+	var perim_z := hl + 4.10
+	var in_z := -far_sign
+	var far_z := far_sign * (perim_z + 5.8)
+
+	# 1. Luxury Midnight-Sapphire Concert Perimeter Boards with Dual Gold & Crimson Trim
+	var board_col := Color(0.06, 0.10, 0.22)
+	_add_box(Vector3(perim_x * 2.25, 0.84, 0.26), Vector3(0.0, 0.42, far_sign * perim_z), board_col, 0.38)
+	_add_led_strip(Vector3(perim_x * 2.25, 0.10, 0.30), Vector3(0.0, 0.86, far_sign * perim_z), gold, 1.85)
+	_add_emissive_box(Vector3(perim_x * 2.25, 0.06, 0.28), Vector3(0.0, 0.12, far_sign * perim_z), crimson, 1.35)
+	for sx: float in [-1.0, 1.0]:
+		_add_box(Vector3(0.26, 0.84, perim_z * 2.2), Vector3(sx * perim_x, 0.42, 0.0), board_col, 0.38)
+		_add_led_strip(Vector3(0.30, 0.10, perim_z * 2.2), Vector3(sx * perim_x, 0.86, 0.0), gold, 1.80)
+
+	# 2. Tiered Velvet Concert Bleachers (Festive Ruby & Midnight Sapphire Alternating Rows!)
+	var wall_low := Color(0.07, 0.11, 0.22)
+	var wall_high := Color(0.04, 0.07, 0.16)
+	for tier: int in range(4):
+		var ty := 0.55 + float(tier) * 0.68
+		var tz := far_sign * (perim_z + 1.0 + float(tier) * 1.10)
+		var sc := crimson.lerp(Color(0.65, 0.10, 0.18), 0.35) if tier % 2 == 0 else Color(0.10, 0.28, 0.56)
+		_add_box(Vector3(perim_x * 2.35, 0.62, 1.0), Vector3(0.0, ty * 0.5, tz), wall_low, 0.72)
+		_add_box(Vector3(perim_x * 2.25, 0.16, 0.55), Vector3(0.0, ty + 0.22, tz + in_z * 0.14), sc, 0.46)
+
+		var tx := perim_x + 1.0 + float(tier) * 1.10
+		for sx: float in [-1.0, 1.0]:
+			_add_box(Vector3(1.0, 0.62, perim_z * 2.1), Vector3(sx * tx, ty * 0.5, 0.0), wall_low, 0.72)
+			_add_box(Vector3(0.55, 0.16, perim_z * 2.0), Vector3(sx * (tx - 0.14), ty + 0.22, 0.0), sc, 0.46)
+
+	# 3. Enclosed Midnight Concert Dome Walls (Strictly on far side opposite viewer!)
+	_add_box(Vector3(perim_x * 4.5, 4.8, 0.4), Vector3(0.0, 2.4, far_z), wall_low, 0.76)
+	_add_box(Vector3(perim_x * 4.5, 7.8, 0.4), Vector3(0.0, 8.6, far_z), wall_high, 0.82)
+	for sx: float in [-1.0, 1.0]:
+		_add_box(Vector3(0.4, 12.4, perim_z * 3.5), Vector3(sx * (perim_x + 5.6), 6.2, 0.0), wall_low, 0.78)
+		# Frosted concert acoustic pillars with vertical festive LED strips
+		for pz: float in [far_sign * 9.6, far_sign * 3.4, -far_sign * 2.8]:
+			_add_box(Vector3(0.46, 11.2, 0.46), Vector3(sx * (perim_x + 4.8), 5.6, pz), Color(0.08, 0.12, 0.24), 0.36)
+			var pcol := gold if int(absf(pz)) % 2 == 1 else ice_cyan
+			_add_led_strip(Vector3(0.14, 9.6, 0.50), Vector3(sx * (perim_x + 4.55), 5.6, pz), pcol, 2.0)
+
+	# 4. Grand Concert Stage Arch & Crowned Jumbo-Tron Screen!
+	var stage_z := far_z + in_z * 0.44
+	_add_box(Vector3(8.8, 3.4, 0.42), Vector3(0.0, 7.05, stage_z), Color(0.04, 0.07, 0.15), 0.32)
+	_add_led_strip(Vector3(9.15, 0.16, 0.50), Vector3(0.0, 8.80, stage_z + in_z * 0.02), gold, 2.2)
+	_add_led_strip(Vector3(9.15, 0.16, 0.50), Vector3(0.0, 5.30, stage_z + in_z * 0.02), gold, 2.2)
+	_add_emissive_box(Vector3(8.1, 2.78, 0.12), Vector3(0.0, 7.05, stage_z + in_z * 0.22), Color(0.06, 0.10, 0.24), 1.0)
+	_attach_jumbotron_labels(Vector3(0.0, 7.05, stage_z + in_z * 0.34), 1.0, far_sign)
+	if _jumbo_sub_lbl != null:
+		_jumbo_sub_lbl.text = "WINTER CHRISTMAS CONCERT"
+		_jumbo_sub_lbl.modulate = gold
+
+	# Sweeping Illuminated Golden Concert Arch over the Stage!
+	var arch_segs := 11
+	for k: int in range(arch_segs):
+		var t0 := float(k) / float(arch_segs)
+		var t1 := float(k + 1) / float(arch_segs)
+		var a0 := lerpf(PI * 0.94, PI * 0.06, t0)
+		var a1 := lerpf(PI * 0.94, PI * 0.06, t1)
+		var p0 := Vector3(cos(a0) * 8.6, 4.4 + sin(a0) * 6.0, stage_z + in_z * 0.30)
+		var p1 := Vector3(cos(a1) * 8.6, 4.4 + sin(a1) * 6.0, stage_z + in_z * 0.30)
+		var mid := (p0 + p1) * 0.5
+		var seg_v := p1 - p0
+		var seg := _add_emissive_box(Vector3(seg_v.length() + 0.14, 0.24, 0.28), mid, gold if k % 2 == 0 else crimson, 1.9)
+		seg.rotation.z = atan2(seg_v.y, seg_v.x)
+
+	# 5. 12 Live Animated 3D Audio Concert Equalizer Pillars cleanly flanking OUTSIDE the Jumbo-Tron frame!
+	var eq_xs: Array[float] = [-7.35, -6.82, -6.29, -5.76, -5.23, -4.70, 4.70, 5.23, 5.76, 6.29, 6.82, 7.35]
+	for idx: int in range(eq_xs.size()):
+		var ex := eq_xs[idx]
+		var eq_col := crimson if idx % 3 == 0 else (gold if idx % 3 == 1 else ice_cyan)
+		var pivot := Node3D.new()
+		pivot.position = Vector3(ex, 5.15, stage_z + in_z * 0.18)
+		_geometry_root.add_child(pivot)
+		var bar_mesh := BoxMesh.new()
+		bar_mesh.size = Vector3(0.32, 2.10, 0.20)
+		var bar_mat := StandardMaterial3D.new()
+		bar_mat.albedo_color = eq_col
+		bar_mat.emission_enabled = true
+		bar_mat.emission = eq_col
+		bar_mat.emission_energy_multiplier = 1.85
+		var bar_inst := MeshInstance3D.new()
+		bar_inst.mesh = bar_mesh
+		bar_inst.material_override = bar_mat
+		bar_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bar_inst.position = Vector3(0.0, 1.05, 0.0)
+		pivot.add_child(bar_inst)
+		_xmas_eq_bars.append(pivot)
+
+	# 6. Twin Towering Illuminated Christmas Trees + Rotating Golden Star Toppers + Gift Boxes!
+	var ornament_xforms: Array[Transform3D] = []
+	var ornament_cols: Array[Color] = []
+	var orn_palette: Array[Color] = [crimson, gold, ice_cyan, snow_white]
+	var tree_z := far_sign * (perim_z + 0.55)
+	for side_idx: int in range(2):
+		var sx := -1.0 if side_idx == 0 else 1.0
+		var tx := sx * (perim_x + 1.95)
+		var base_p := Vector3(tx, 0.0, tree_z)
+		# Trunk
+		_add_cylinder(0.30, 1.35, base_p + Vector3(0.0, 0.67, 0.0), Color(0.32, 0.18, 0.10))
+		# 4 sculpted low-poly snow-dusted pine tiers!
+		var tiers := [
+			[1.85, 2.10, 2.15, pine_dark],
+			[1.48, 1.85, 3.55, pine_mid],
+			[1.12, 1.62, 4.82, pine_dark],
+			[0.74, 1.42, 5.95, pine_mid],
+		]
+		for ti: int in range(tiers.size()):
+			var rad: float = float(tiers[ti][0])
+			var th: float = float(tiers[ti][1])
+			var ty: float = float(tiers[ti][2])
+			var tcol: Color = tiers[ti][3]
+			var cone := CylinderMesh.new()
+			cone.top_radius = 0.06
+			cone.bottom_radius = rad
+			cone.height = th
+			cone.radial_segments = 10
+			var cmat := StandardMaterial3D.new()
+			cmat.albedo_color = tcol
+			cmat.roughness = 0.68
+			var ci := MeshInstance3D.new()
+			ci.mesh = cone
+			ci.material_override = cmat
+			ci.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			ci.position = base_p + Vector3(0.0, ty, 0.0)
+			_geometry_root.add_child(ci)
+			# Fresh snow frosting rim cap near tip of each tier!
+			var snow_cap := CylinderMesh.new()
+			snow_cap.top_radius = 0.05
+			snow_cap.bottom_radius = rad * 0.42
+			snow_cap.height = th * 0.34
+			snow_cap.radial_segments = 10
+			var smat := StandardMaterial3D.new()
+			smat.albedo_color = snow_white
+			smat.roughness = 0.45
+			var sci := MeshInstance3D.new()
+			sci.mesh = snow_cap
+			sci.material_override = smat
+			sci.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			sci.position = base_p + Vector3(0.0, ty + th * 0.34, 0.0)
+			_geometry_root.add_child(sci)
+
+			# Collect glowing ornaments around each pine tier (batched into 1 MultiMesh!)
+			var n_orn := 6 - ti
+			for oi: int in range(n_orn):
+				var ang := (float(oi) / float(n_orn)) * TAU + float(ti) * 0.75 + float(side_idx) * 0.5
+				var orad := rad * 0.86
+				var op := base_p + Vector3(cos(ang) * orad, ty - th * 0.30, sin(ang) * orad)
+				ornament_xforms.append(Transform3D(Basis.IDENTITY, op))
+				ornament_cols.append(orn_palette[(oi + ti + side_idx) % orn_palette.size()])
+
+		# Radiant Rotating 3D Golden Star Topper (2 intersecting glowing octahedra/boxes!)
+		var star_mesh := BoxMesh.new()
+		star_mesh.size = Vector3(0.56, 0.56, 0.56)
+		var star_mat := StandardMaterial3D.new()
+		star_mat.albedo_color = Color(1.0, 0.92, 0.45)
+		star_mat.emission_enabled = true
+		star_mat.emission = gold
+		star_mat.emission_energy_multiplier = 3.2
+		var star := MeshInstance3D.new()
+		star.mesh = star_mesh
+		star.material_override = star_mat
+		star.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		star.position = base_p + Vector3(0.0, 7.05, 0.0)
+		star.rotation = Vector3(PI * 0.25, 0.0, PI * 0.25)
+		_geometry_root.add_child(star)
+		_xmas_stars.append(star)
+
+		# Wrapped Holiday Gift Boxes nestled cleanly under each Christmas tree!
+		var gifts := [
+			[Vector3(-0.78 * sx, 0.30, in_z * 0.85), Vector3(0.64, 0.60, 0.64), crimson, gold],
+			[Vector3(-0.08 * sx, 0.24, in_z * 1.15), Vector3(0.50, 0.48, 0.50), Color(0.14, 0.52, 0.96), snow_white],
+			[Vector3(0.55 * sx, 0.27, in_z * 0.88), Vector3(0.54, 0.54, 0.54), Color(0.12, 0.64, 0.42), gold],
+		]
+		for g in gifts:
+			var gp: Vector3 = base_p + (g[0] as Vector3)
+			var gs: Vector3 = g[1] as Vector3
+			_add_box(gs, gp, g[2] as Color, 0.40)
+			_add_emissive_box(Vector3(gs.x + 0.04, gs.y + 0.04, 0.09), gp, g[3] as Color, 0.75)
+			_add_emissive_box(Vector3(0.09, gs.y + 0.04, gs.z + 0.04), gp, g[3] as Color, 0.75)
+
+	# 7. GPU-Instanced Ornaments + Twinkling Catenary Fairy-Light Garlands (1 SINGLE DRAW CALL!)
+	for i: int in range(24):
+		var u := float(i) / 23.0
+		var gx := lerpf(-11.4, 11.4, u)
+		var sag := sin(u * PI * 2.0) * 0.45
+		ornament_xforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.68), Vector3(gx, 9.75 - absf(sag), stage_z + in_z * 0.24)))
+		ornament_cols.append(gold if i % 2 == 0 else (crimson if i % 4 == 1 else ice_cyan))
+	for sx: float in [-1.0, 1.0]:
+		for j: int in range(16):
+			var u := float(j) / 15.0
+			var gz := lerpf(far_sign * 14.0, -far_sign * 5.0, u)
+			var sag := sin(u * PI * 3.0) * 0.36
+			ornament_xforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.64), Vector3(sx * (perim_x + 4.9), 8.2 - absf(sag), gz)))
+			ornament_cols.append(gold if j % 2 == 0 else snow_white)
+
+	var orb_mesh := SphereMesh.new()
+	orb_mesh.radius = 0.145
+	orb_mesh.height = 0.29
+	orb_mesh.radial_segments = 8
+	orb_mesh.rings = 5
+	var orb_mat := StandardMaterial3D.new()
+	orb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	orb_mat.vertex_color_use_as_albedo = true
+	var orb_mm := MultiMesh.new()
+	orb_mm.transform_format = MultiMesh.TRANSFORM_3D
+	orb_mm.use_colors = true
+	orb_mm.mesh = orb_mesh
+	orb_mm.instance_count = ornament_xforms.size()
+	for k: int in range(ornament_xforms.size()):
+		orb_mm.set_instance_transform(k, ornament_xforms[k])
+		orb_mm.set_instance_color(k, ornament_cols[k] * 1.45)
+	var orb_mmi := MultiMeshInstance3D.new()
+	orb_mmi.name = "ChristmasFairyLights"
+	orb_mmi.multimesh = orb_mm
+	orb_mmi.material_override = orb_mat
+	orb_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_geometry_root.add_child(orb_mmi)
+
+	# 8. Overhead Concert Roof Trusses + Sweeping Volumetric Concert Spotlights + Aurora Halo Ring!
+	var truss_col := Color(0.12, 0.16, 0.26)
+	for rz: float in [far_sign * 9.2, far_sign * 3.0, -far_sign * 3.2]:
+		_add_box(Vector3(perim_x * 3.4, 0.34, 0.34), Vector3(0.0, 11.4, rz), truss_col, 0.45)
+		for lx: float in [-5.8, 0.0, 5.8]:
+			_add_emissive_box(Vector3(1.3, 0.12, 0.48), Vector3(lx, 10.96, rz), Color(1.0, 0.94, 0.80) if lx == 0.0 else ice_cyan, 2.3)
+
+	# Animated Sweeping Stage Spotlights (Champagne Gold, Arctic Cyan, Festive Crimson!)
+	var sweep_cfgs := [
+		[Vector3(-6.4, 10.9, far_sign * 8.6), Color(1.0, 0.84, 0.42, 0.11), -0.24],
+		[Vector3(6.4, 10.9, far_sign * 8.6), Color(0.36, 0.90, 1.0, 0.11), 0.24],
+		[Vector3(-3.2, 10.9, far_sign * 3.2), Color(1.0, 0.34, 0.46, 0.085), -0.14],
+		[Vector3(3.2, 10.9, far_sign * 3.2), Color(1.0, 0.86, 0.48, 0.085), 0.14],
+	]
+	for scfg in sweep_cfgs:
+		var piv := Node3D.new()
+		piv.position = scfg[0] as Vector3
+		piv.rotation.z = float(scfg[2])
+		_geometry_root.add_child(piv)
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.36
+		cone.bottom_radius = 2.65
+		cone.height = 11.6
+		cone.radial_segments = 14
+		cone.cap_top = false
+		cone.cap_bottom = false
+		var bmat := ShaderMaterial.new()
+		bmat.shader = LIGHT_BEAM_SHADER
+		bmat.set_shader_parameter("beam_color", scfg[1] as Color)
+		var binst := MeshInstance3D.new()
+		binst.mesh = cone
+		binst.material_override = bmat
+		binst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		binst.position = Vector3(0.0, -5.8, 0.0)
+		piv.add_child(binst)
+		_xmas_sweeps.append(piv)
+		_xmas_sweep_base_z.append(float(scfg[2]))
+
+	# Overhead Glowing Golden-Ice Concert Chandelier Ring!
+	var ch_ring := TorusMesh.new()
+	ch_ring.inner_radius = 6.2
+	ch_ring.outer_radius = 6.34
+	ch_ring.rings = 40
+	var ch_mat := StandardMaterial3D.new()
+	ch_mat.albedo_color = gold
+	ch_mat.emission_enabled = true
+	ch_mat.emission = gold
+	ch_mat.emission_energy_multiplier = 2.1
+	_led_mats.append(ch_mat)
+	var ch_inst := MeshInstance3D.new()
+	ch_inst.mesh = ch_ring
+	ch_inst.material_override = ch_mat
+	ch_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ch_inst.position = Vector3(0.0, 10.15, 0.0)
+	_geometry_root.add_child(ch_inst)
+	_cyber_rings.append(ch_inst)
+
+	# 9. GPU-Instanced Gentle 3D Falling Snowflakes (84 flakes High / 44 Smooth — ONLY 1 Draw Call!)
+	var flake_mesh := SphereMesh.new()
+	flake_mesh.radius = 0.055
+	flake_mesh.height = 0.11
+	flake_mesh.radial_segments = 6
+	flake_mesh.rings = 4
+	var flake_mat := StandardMaterial3D.new()
+	flake_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	flake_mat.vertex_color_use_as_albedo = true
+	var flake_count := 84
+	_xmas_snow_mm = MultiMesh.new()
+	_xmas_snow_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_xmas_snow_mm.use_colors = true
+	_xmas_snow_mm.mesh = flake_mesh
+	_xmas_snow_mm.instance_count = flake_count
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261225
+	for i: int in range(flake_count):
+		var fx := rng.randf_range(-(hw + 6.5), hw + 6.5)
+		var fy := rng.randf_range(0.3, 10.8)
+		var fz := rng.randf_range(-(hl + 5.5), hl + 4.5)
+		var spd := rng.randf_range(0.75, 1.55)
+		_xmas_snow_seeds.append(Vector4(fx, fy, fz, spd))
+		_xmas_snow_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(fx, fy, fz)))
+		_xmas_snow_mm.set_instance_color(i, Color(1.0, 0.94, 0.72) if i % 4 == 0 else snow_white)
+	var snow_mmi := MultiMeshInstance3D.new()
+	snow_mmi.name = "ChristmasSnowfall3D"
+	snow_mmi.multimesh = _xmas_snow_mm
+	snow_mmi.material_override = flake_mat
+	snow_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_geometry_root.add_child(snow_mmi)
 
 
 func _attach_jumbotron_labels(center_pos: Vector3, scale_factor: float, far_sign: float = -1.0) -> void:

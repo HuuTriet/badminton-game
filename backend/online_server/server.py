@@ -444,7 +444,7 @@ class RelayHub:
                 if len(matched_peers) >= 2:
                     host_p = matched_peers[0]
                     code = self._gen_room_code()
-                    arenas = ["indoor_maple", "kyoto_sakura", "cyber_dome", "tokyo_night", "sunset_beach"]
+                    arenas = ["christmas_concert", "indoor_maple", "kyoto_sakura", "cyber_dome", "tokyo_night", "sunset_beach"]
                     room = OnlineRoom(
                         code=code,
                         host_peer=host_p,

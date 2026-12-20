@@ -26,7 +26,7 @@ func _ready() -> void:
 	_shuttle.configure(CatalogDB.physics, CatalogDB.get_racket(ProfileStore.get_equipped_racket_id()))
 
 	_camera = Camera3D.new()
-	_camera.fov = 40.0
+	_camera.fov = 44.0
 	_camera.current = true
 	add_child(_camera)
 	refresh_loadout()
@@ -43,15 +43,15 @@ func _snap_framing() -> void:
 			_hero.position = Vector3(-1.15, 0.0, 2.55)
 			_hero.rotation.y = PI + 0.24
 		else:
-			_hero.position = Vector3(1.10, 0.0, 2.65)
+			_hero.position = Vector3(1.18, 0.0, 2.55)
 			_hero.rotation.y = PI - 0.24
 	if _camera != null:
 		if _mode == &"locker":
 			_camera.global_position = Vector3(0.05, 1.22, 5.85)
 			_camera.look_at(Vector3(-0.30, 0.72, 2.55), Vector3.UP)
 		else:
-			_camera.global_position = Vector3(-0.42, 1.62, 6.20)
-			_camera.look_at(Vector3(0.45, 0.80, 1.40), Vector3.UP)
+			_camera.global_position = Vector3(-0.35, 1.48, 6.70)
+			_camera.look_at(Vector3(0.50, 1.55, 0.60), Vector3.UP)
 
 
 func refresh_loadout() -> void:
@@ -60,8 +60,11 @@ func refresh_loadout() -> void:
 	var racket_cfg := CatalogDB.get_racket(ProfileStore.get_equipped_racket_id())
 	var outfit_cfg := CatalogDB.get_outfit(ProfileStore.get_equipped_outfit_id())
 
-	_apply_sky(str(court_cfg.get("id", "indoor_maple")), court_cfg)
+	_apply_sky(str(court_cfg.get("id", "christmas_concert")), court_cfg)
 	_court.rebuild(mode_data, court_cfg, CatalogDB.physics)
+	_court.set_smooth_quality(UserSettings.is_smooth_graphics())
+	if str(court_cfg.get("id", "")) == "christmas_concert":
+		_court.update_jumbotron(20, 26, "WINTER CHRISTMAS CONCERT", "★ MERRY CHRISTMAS ★", Color(1.0, 0.84, 0.28))
 	_shuttle.apply_trail_color(racket_cfg)
 
 	if _hero != null:
@@ -111,26 +114,42 @@ func _setup_env() -> void:
 func _apply_sky(cid: String, court_cfg: Dictionary) -> void:
 	var env := _world_env.environment
 	var sm := env.sky.sky_material as ProceduralSkyMaterial
-	if cid == "tokyo_night" or cid == "cyber_dome":
+	if cid == "christmas_concert":
+		sm.sky_top_color = Color(0.03, 0.06, 0.18)
+		sm.sky_horizon_color = Color(0.14, 0.26, 0.46)
+		env.fog_light_color = Color(0.11, 0.18, 0.34)
+		env.fog_density = 0.0065
+		env.glow_intensity = 0.68
+		env.glow_bloom = 0.16 if not UserSettings.is_smooth_graphics() else 0.10
+		_sun.light_color = Color(1.0, 0.94, 0.84)
+	elif cid == "tokyo_night" or cid == "cyber_dome":
 		sm.sky_top_color = Color(0.03, 0.05, 0.15)
 		sm.sky_horizon_color = Color(0.14, 0.14, 0.38)
 		env.fog_light_color = Color(0.10, 0.15, 0.34)
+		env.fog_density = 0.006
 		env.glow_intensity = 0.65
+		_sun.light_color = Color(0.86, 0.93, 1.0)
 	elif cid == "kyoto_sakura":
 		sm.sky_top_color = Color(0.28, 0.20, 0.48)
 		sm.sky_horizon_color = Color(0.98, 0.68, 0.78)
 		env.fog_light_color = Color(0.92, 0.72, 0.82)
+		env.fog_density = 0.0055
 		env.glow_intensity = 0.54
+		_sun.light_color = Color(1.0, 0.90, 0.94)
 	elif cid == "sunset_beach":
 		sm.sky_top_color = Color(0.20, 0.50, 0.92)
 		sm.sky_horizon_color = Color(1.00, 0.72, 0.44)
 		env.fog_light_color = Color(0.98, 0.80, 0.62)
+		env.fog_density = 0.0055
 		env.glow_intensity = 0.50
+		_sun.light_color = Color(1.0, 0.90, 0.76)
 	else:
 		sm.sky_top_color = Color(0.22, 0.54, 0.94)
 		sm.sky_horizon_color = Color(0.76, 0.89, 0.98)
 		env.fog_light_color = Color(0.76, 0.86, 0.96)
+		env.fog_density = 0.005
 		env.glow_intensity = 0.48
+		_sun.light_color = Color(1.0, 0.97, 0.92)
 	env.ambient_light_energy = float(court_cfg.get("ambient_energy", 0.44))
 	_sun.light_energy = float(court_cfg.get("sun_energy", 0.88))
 
@@ -142,7 +161,7 @@ func _process(delta: float) -> void:
 			_hero.position.x = lerpf(_hero.position.x, -1.15, 1.0 - exp(-8.0 * delta))
 			_hero.rotation.y = PI + 0.24 + sin(_time * 0.65) * 0.24
 		else:
-			_hero.position.x = lerpf(_hero.position.x, 1.10, 1.0 - exp(-8.0 * delta))
+			_hero.position.x = lerpf(_hero.position.x, 1.18, 1.0 - exp(-8.0 * delta))
 			_hero.rotation.y = PI - 0.24 + sin(_time * 0.55) * 0.16
 
 		var sp := _hero.position + Vector3(0.56, 1.12 + absf(sin(_time * 3.0)) * 0.26, 0.10)
@@ -151,7 +170,7 @@ func _process(delta: float) -> void:
 		if _court != null:
 			_court.step_arena(delta, sp, 1)
 
-	var desired_cam := Vector3(0.05, 1.22, 5.85) if _mode == &"locker" else Vector3(-0.42 + sin(_time * 0.30) * 0.18, 1.62, 6.20)
-	var desired_look := Vector3(-0.30, 0.72, 2.55) if _mode == &"locker" else Vector3(0.45, 0.80, 1.40)
+	var desired_cam := Vector3(0.05, 1.22, 5.85) if _mode == &"locker" else Vector3(-0.35 + sin(_time * 0.30) * 0.18, 1.48, 6.70)
+	var desired_look := Vector3(-0.30, 0.72, 2.55) if _mode == &"locker" else Vector3(0.50, 1.55, 0.60)
 	_camera.global_position = _camera.global_position.lerp(desired_cam, 1.0 - exp(-6.0 * delta))
 	_camera.look_at(desired_look, Vector3.UP)

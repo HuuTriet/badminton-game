@@ -165,8 +165,12 @@ func _build_layout() -> void:
 
 	var dim := ColorRect.new()
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.03, 0.06, 0.12, 0.48)
+	dim.color = Color(0.03, 0.06, 0.12, 0.44)
 	add_child(dim)
+
+	var snow := FestiveSnowOverlay.new()
+	snow.set_festive_enabled(ProfileStore.get_equipped_court_id() == "christmas_concert")
+	add_child(snow)
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)

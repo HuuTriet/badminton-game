@@ -430,6 +430,11 @@ func _apply_lighting() -> void:
 				sky_mat.sky_horizon_color = Color(0.08, 0.38, 0.58)
 				env.fog_light_color = Color(0.06, 0.24, 0.44)
 				env.fog_density = 0.0085
+			elif cid == "christmas_concert":
+				sky_mat.sky_top_color = Color(0.03, 0.06, 0.18)
+				sky_mat.sky_horizon_color = Color(0.14, 0.26, 0.46)
+				env.fog_light_color = Color(0.11, 0.18, 0.34)
+				env.fog_density = 0.0068
 			else:
 				sky_mat.sky_top_color = Color(0.22, 0.54, 0.94)
 				sky_mat.sky_horizon_color = Color(0.76, 0.89, 0.98)
@@ -438,8 +443,8 @@ func _apply_lighting() -> void:
 		env.ambient_light_energy = float(court_cfg.get("ambient_energy", 0.44))
 		env.glow_enabled = true
 		env.glow_hdr_threshold = 1.04
-		env.glow_intensity = 0.72 if (cid == "tokyo_night" or cid == "cyber_dome") else 0.50
-		env.glow_bloom = 0.18 if cid == "cyber_dome" else 0.14
+		env.glow_intensity = 0.72 if (cid == "tokyo_night" or cid == "cyber_dome" or cid == "christmas_concert") else 0.50
+		env.glow_bloom = 0.18 if (cid == "cyber_dome" or cid == "christmas_concert") else 0.14
 	if sun_light != null:
 		sun_light.light_energy = float(court_cfg.get("sun_energy", 0.88))
 		if cid == "sunset_beach":
@@ -448,6 +453,8 @@ func _apply_lighting() -> void:
 			sun_light.light_color = Color(0.84, 0.92, 1.0)
 		elif cid == "kyoto_sakura":
 			sun_light.light_color = Color(1.0, 0.88, 0.92)
+		elif cid == "christmas_concert":
+			sun_light.light_color = Color(1.0, 0.94, 0.84)
 		elif cid == "cyber_dome":
 			sun_light.light_color = Color(0.74, 0.96, 1.0)
 		else:

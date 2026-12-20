@@ -23,27 +23,42 @@ static func ensure_font_fallbacks() -> void:
 	if proj_theme != null:
 		proj_theme.default_font = FONT_BOLD
 
-const BG_GLASS: Color = Color(0.07, 0.11, 0.19, 0.80)
+const BG_GLASS: Color = Color(0.055, 0.088, 0.168, 0.84)
 const BG_LIGHT_CARD: Color = Color(0.97, 0.98, 1.0, 0.95)
-const ACCENT_BLUE: Color = Color(0.09, 0.56, 0.98, 1.0)
-const ACCENT_CYAN: Color = Color(0.16, 0.84, 0.98, 1.0)
-const ACCENT_CORAL: Color = Color(0.95, 0.34, 0.34, 1.0)
-const ACCENT_AMBER: Color = Color(1.0, 0.64, 0.14, 1.0)
-const ACCENT_MINT: Color = Color(0.14, 0.84, 0.58, 1.0)
+const ACCENT_BLUE: Color = Color(0.10, 0.58, 0.98, 1.0)
+const ACCENT_CYAN: Color = Color(0.22, 0.88, 1.00, 1.0)
+const ACCENT_CORAL: Color = Color(0.96, 0.30, 0.36, 1.0)
+const ACCENT_AMBER: Color = Color(1.00, 0.72, 0.20, 1.0)
+const ACCENT_GOLD: Color = Color(1.00, 0.84, 0.36, 1.0)
+const ACCENT_CRIMSON: Color = Color(0.90, 0.18, 0.28, 1.0)
+const ACCENT_MINT: Color = Color(0.16, 0.88, 0.62, 1.0)
 const TEXT_PRIMARY: Color = Color(0.98, 0.99, 1.0, 1.0)
 const TEXT_DARK: Color = Color(0.09, 0.14, 0.24, 1.0)
-const TEXT_MUTED: Color = Color(0.78, 0.86, 0.94, 0.85)
+const TEXT_MUTED: Color = Color(0.76, 0.85, 0.95, 0.86)
 
 
-static func make_glass_card(border_color: Color = Color(1.0, 1.0, 1.0, 0.18), radius: int = 18) -> StyleBoxFlat:
+static func make_glass_card(border_color: Color = Color(1.0, 0.88, 0.56, 0.24), radius: int = 20) -> StyleBoxFlat:
 	var st := StyleBoxFlat.new()
 	st.bg_color = BG_GLASS
 	st.set_corner_radius_all(radius)
 	st.set_border_width_all(1)
+	st.border_width_top = 2
 	st.border_color = border_color
-	st.shadow_color = Color(0.02, 0.05, 0.12, 0.35)
-	st.shadow_size = 16
-	st.shadow_offset = Vector2(0.0, 6.0)
+	st.shadow_color = Color(0.01, 0.03, 0.09, 0.46)
+	st.shadow_size = 20
+	st.shadow_offset = Vector2(0.0, 8.0)
+	return st
+
+
+static func make_pill_box(bg: Color, border_color: Color, radius: int = 16) -> StyleBoxFlat:
+	var st := StyleBoxFlat.new()
+	st.bg_color = bg
+	st.set_corner_radius_all(radius)
+	st.set_border_width_all(1)
+	st.border_color = border_color
+	st.shadow_color = Color(0.01, 0.04, 0.10, 0.28)
+	st.shadow_size = 10
+	st.shadow_offset = Vector2(0.0, 4.0)
 	return st
 
 
@@ -77,33 +92,48 @@ static func make_button(text: String, variant: StringName = &"primary", min_size
 	btn.custom_minimum_size = min_size
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	btn.add_theme_font_override("font", FONT_EXTRABOLD if variant == &"primary" or variant == &"amber" else FONT_BOLD)
+	btn.add_theme_font_override("font", FONT_EXTRABOLD if variant in [&"primary", &"amber", &"festive", &"gold"] else FONT_BOLD)
 	btn.add_theme_font_size_override("font_size", font_size)
 
 	var bg: Color
 	var bg_hover: Color
 	var bg_press: Color
 	var border_bot: Color
+	var border_top := Color(1.0, 1.0, 1.0, 0.22)
 	var txt_col: Color = TEXT_PRIMARY
 
 	match variant:
+		&"festive":
+			bg = ACCENT_CRIMSON
+			bg_hover = Color(0.98, 0.26, 0.36)
+			bg_press = Color(0.74, 0.12, 0.20)
+			border_bot = Color(0.58, 0.08, 0.14)
+			border_top = Color(1.0, 0.86, 0.42, 0.65)
+		&"gold":
+			bg = ACCENT_GOLD
+			bg_hover = Color(1.0, 0.90, 0.50)
+			bg_press = Color(0.86, 0.68, 0.22)
+			border_bot = Color(0.70, 0.50, 0.10)
+			border_top = Color(1.0, 0.98, 0.84, 0.70)
+			txt_col = Color(0.10, 0.11, 0.16)
 		&"amber":
 			bg = ACCENT_AMBER
-			bg_hover = Color(1.0, 0.72, 0.24)
-			bg_press = Color(0.88, 0.52, 0.08)
-			border_bot = Color(0.76, 0.42, 0.04)
-			txt_col = Color(0.10, 0.12, 0.18)
+			bg_hover = Color(1.0, 0.78, 0.30)
+			bg_press = Color(0.88, 0.56, 0.10)
+			border_bot = Color(0.74, 0.44, 0.05)
+			txt_col = Color(0.09, 0.11, 0.17)
 		&"mint":
 			bg = ACCENT_MINT
-			bg_hover = Color(0.22, 0.92, 0.66)
-			bg_press = Color(0.10, 0.70, 0.48)
+			bg_hover = Color(0.24, 0.94, 0.70)
+			bg_press = Color(0.10, 0.72, 0.50)
 			border_bot = Color(0.06, 0.56, 0.38)
-			txt_col = Color(0.05, 0.14, 0.12)
+			txt_col = Color(0.04, 0.14, 0.12)
 		&"glass":
-			bg = Color(0.08, 0.13, 0.23, 0.78)
-			bg_hover = Color(0.14, 0.22, 0.36, 0.90)
-			bg_press = Color(0.05, 0.09, 0.16, 0.92)
-			border_bot = Color(1.0, 1.0, 1.0, 0.20)
+			bg = Color(0.075, 0.125, 0.225, 0.80)
+			bg_hover = Color(0.135, 0.215, 0.365, 0.92)
+			bg_press = Color(0.05, 0.085, 0.155, 0.94)
+			border_bot = Color(1.0, 1.0, 1.0, 0.18)
+			border_top = Color(1.0, 1.0, 1.0, 0.14)
 		&"light":
 			bg = Color(0.96, 0.98, 1.0, 0.95)
 			bg_hover = Color(1.0, 1.0, 1.0, 1.0)
@@ -112,28 +142,36 @@ static func make_button(text: String, variant: StringName = &"primary", min_size
 			txt_col = TEXT_DARK
 		_:
 			bg = ACCENT_BLUE
-			bg_hover = Color(0.18, 0.66, 1.0)
-			bg_press = Color(0.05, 0.44, 0.84)
+			bg_hover = Color(0.20, 0.68, 1.0)
+			bg_press = Color(0.06, 0.46, 0.86)
 			border_bot = Color(0.04, 0.36, 0.72)
 
 	btn.add_theme_color_override("font_color", txt_col)
 	btn.add_theme_color_override("font_hover_color", txt_col)
 	btn.add_theme_color_override("font_pressed_color", txt_col)
-	btn.add_theme_color_override("font_disabled_color", Color(txt_col.r, txt_col.g, txt_col.b, 0.45))
+	btn.add_theme_color_override("font_disabled_color", Color(txt_col.r, txt_col.g, txt_col.b, 0.42))
 
-	btn.add_theme_stylebox_override("normal", _btn_box(bg, border_bot, 3))
-	btn.add_theme_stylebox_override("hover", _btn_box(bg_hover, border_bot, 3))
-	btn.add_theme_stylebox_override("pressed", _btn_box(bg_press, border_bot, 1))
-	btn.add_theme_stylebox_override("disabled", _btn_box(Color(bg.r, bg.g, bg.b, 0.38), Color(0, 0, 0, 0.15), 1))
+	btn.add_theme_stylebox_override("normal", _btn_box(bg, border_bot, 3, border_top))
+	btn.add_theme_stylebox_override("hover", _btn_box(bg_hover, border_bot, 3, Color(border_top.r, border_top.g, border_top.b, minf(1.0, border_top.a + 0.22))))
+	btn.add_theme_stylebox_override("pressed", _btn_box(bg_press, border_bot, 1, border_top))
+	btn.add_theme_stylebox_override("disabled", _btn_box(Color(bg.r, bg.g, bg.b, 0.36), Color(0, 0, 0, 0.15), 1, Color(1, 1, 1, 0.06)))
 	return btn
 
 
-static func _btn_box(bg: Color, border_bot: Color, bot_w: int) -> StyleBoxFlat:
+static func _btn_box(bg: Color, border_bot: Color, bot_w: int, border_top: Color = Color(1, 1, 1, 0.18)) -> StyleBoxFlat:
 	var st := StyleBoxFlat.new()
 	st.bg_color = bg
-	st.set_corner_radius_all(12)
+	st.set_corner_radius_all(13)
+	st.border_width_top = 1
+	st.border_width_left = 1
+	st.border_width_right = 1
 	st.border_width_bottom = bot_w
 	st.border_color = border_bot
+	st.shadow_color = Color(0.01, 0.03, 0.09, 0.26)
+	st.shadow_size = 8 if bot_w >= 3 else 2
+	st.shadow_offset = Vector2(0.0, 3.0 if bot_w >= 3 else 1.0)
+	if border_top.a > 0.35:
+		st.border_color = border_top
 	st.content_margin_left = 14
 	st.content_margin_right = 14
 	st.content_margin_top = 6

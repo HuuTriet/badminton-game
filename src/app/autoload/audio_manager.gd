@@ -197,6 +197,7 @@ func _ready() -> void:
 	_load_sfx(&"clutch_counter", "res://assets/audio/sfx/clutch_counter.wav")
 	_load_sfx(&"emote_pop", "res://assets/audio/sfx/emote_pop.wav")
 	_load_sfx(&"online_join", "res://assets/audio/sfx/online_join.wav")
+	_load_sfx(&"christmas_chime", "res://assets/audio/sfx/christmas_chime.wav")
 
 	# Live arena crowd recordings (looping Vorbis saves >1.5 MB vs PCM WAV!)
 	_load_sfx(&"crowd_ambience", "res://assets/audio/sfx/crowd_ambience.ogg")
@@ -589,6 +590,13 @@ func play_online_join() -> void:
 		return
 	if _streams.has(&"online_join"):
 		play(&"online_join", -3.0, 1.0)
+
+
+func play_christmas_chime() -> void:
+	if not UserSettings.sfx_enabled:
+		return
+	if _streams.has(&"christmas_chime"):
+		play(&"christmas_chime", -5.5, 1.0)
 
 
 func play_skill_charge() -> void:

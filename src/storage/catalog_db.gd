@@ -92,8 +92,9 @@ func _load_fallback_defaults() -> void:
 		{"id": "imperial_phoenix", "display_name": "Imperial Phoenix", "rarity": "legendary", "price_coins": 600, "model_path": "res://assets/models/rackets/racket_pro.glb", "preview_texture": "res://assets/textures/preview_racket_phoenix.png", "frame_color": "#fcc222", "accent_color": "#ff5824", "trail_color": "#ff4a20"},
 	], rackets, racket_order)
 
-	# 5 Grand Championship 3D Arenas
+	# 6 Grand Championship 3D Arenas (Featured: Winter Christmas Concert Dome!)
 	_ingest_list([
+		{"id": "christmas_concert", "display_name": "Christmas Concert Dome", "rarity": "legendary", "price_coins": 0, "floor_material": "res://assets/materials/mat_court_christmas.tres", "net_material": "res://assets/materials/mat_net_mesh.tres", "preview_texture": "res://assets/textures/preview_court_christmas.png", "surround_color": "#0b162c", "line_color": "#fff5dc", "ambient_energy": 0.42, "sun_energy": 0.86},
 		{"id": "indoor_maple", "display_name": "BWF Maple Arena", "rarity": "starter", "price_coins": 0, "floor_material": "res://assets/materials/mat_court_badminton.tres", "net_material": "res://assets/materials/mat_net_mesh.tres", "preview_texture": "res://assets/textures/court_badminton_green.png", "surround_color": "#d4a46a", "line_color": "#ffffff", "ambient_energy": 0.44, "sun_energy": 0.88},
 		{"id": "sunset_beach", "display_name": "Sunset Beach Open", "rarity": "starter", "price_coins": 0, "floor_material": "res://assets/materials/mat_court_beach.tres", "net_material": "res://assets/materials/mat_net_mesh.tres", "preview_texture": "res://assets/textures/court_beach_sand_albedo.png", "surround_color": "#c4944e", "line_color": "#ffffff", "ambient_energy": 0.42, "sun_energy": 0.82},
 		{"id": "tokyo_night", "display_name": "Tokyo Neon Hall", "rarity": "rare", "price_coins": 300, "floor_material": "res://assets/materials/mat_court_night.tres", "net_material": "res://assets/materials/mat_net_mesh.tres", "preview_texture": "res://assets/textures/court_tokyo_night_albedo.png", "surround_color": "#13223b", "line_color": "#42f0ff", "ambient_energy": 0.36, "sun_energy": 0.74},

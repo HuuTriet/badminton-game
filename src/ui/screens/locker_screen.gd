@@ -3,6 +3,7 @@ extends Control
 
 # Full Locker: Heroes (with signature Ultimate Skills!), Rackets, and Arenas — works both Online & Offline!
 var _backdrop: MenuBackdrop3D
+var _snow_overlay: FestiveSnowOverlay
 var _active_tab: String = "outfits"
 var _coins_lbl: Label
 var _grid: GridContainer
@@ -32,6 +33,9 @@ func _build_layout() -> void:
 	_backdrop = MenuBackdrop3D.new()
 	_backdrop.set_framing(&"locker")
 	sv.add_child(_backdrop)
+
+	_snow_overlay = FestiveSnowOverlay.new()
+	add_child(_snow_overlay)
 
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -86,7 +90,7 @@ func _build_layout() -> void:
 	var tab_row := HBoxContainer.new()
 	tab_row.add_theme_constant_override("separation", 10)
 	vbox.add_child(tab_row)
-	for t in [["outfits", "NHÂN VẬT (10)"], ["rackets", "VỢT (8)"], ["courts", "SÂN (5)"]]:
+	for t in [["outfits", "NHÂN VẬT (10)"], ["rackets", "VỢT (8)"], ["courts", "SÂN (6)"]]:
 		var cat: String = t[0]
 		var b := UIPalette.make_button(str(t[1]), &"glass", Vector2(140.0, 40.0), 14)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -114,9 +118,13 @@ func _on_store_changed() -> void:
 	_refresh()
 	if _backdrop != null:
 		_backdrop.refresh_loadout()
+	if _snow_overlay != null:
+		_snow_overlay.set_festive_enabled(ProfileStore.get_equipped_court_id() == "christmas_concert")
 
 
 func _refresh() -> void:
+	if _snow_overlay != null:
+		_snow_overlay.set_festive_enabled(ProfileStore.get_equipped_court_id() == "christmas_concert")
 	_coins_lbl.text = "%d XU" % int(ProfileStore.data.get("coins", 0))
 
 	for cat: String in _tab_buttons.keys():

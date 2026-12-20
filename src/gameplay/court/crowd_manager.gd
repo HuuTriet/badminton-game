@@ -53,6 +53,16 @@ const PROP_PALETTE: Array[Color] = [
 	Color(1.00, 0.54, 0.14),
 ]
 
+const XMAS_PROP_PALETTE: Array[Color] = [
+	Color(1.00, 0.84, 0.24),
+	Color(1.00, 0.22, 0.30),
+	Color(0.32, 0.92, 1.00),
+	Color(0.18, 0.90, 0.56),
+	Color(0.98, 0.99, 1.00),
+]
+
+var _is_christmas_concert: bool = false
+
 # Per-spectator compact data arrays (fast linear update, zero GC!)
 var _count: int = 0
 var _base_pos: PackedVector3Array = PackedVector3Array()
@@ -120,6 +130,7 @@ func build_for_court(mode: MatchModeData, court_cfg: Dictionary, viewer_team: in
 	_mm_hairs.clear()
 
 	var cid := str(court_cfg.get("id", "indoor_maple"))
+	_is_christmas_concert = cid == "christmas_concert"
 	var hw := mode.court_half_width    # 3.05
 	var hl := mode.court_half_length   # 6.70
 
@@ -436,13 +447,21 @@ func _build_multimeshes() -> void:
 		var mm_h := _create_mm_node(hair_meshes[h], bucket.size(), hair_mat, "CrowdHair_%d" % h)
 		_mm_hairs.append(mm_h)
 
-	# 6. Colorful Thundersticks / Cheer Sticks (2 sticks per cheering fan!)
+	# 6. Colorful Thundersticks / Christmas Concert Glowing Lightsticks (2 sticks per cheering fan!)
 	var stick_mesh := CapsuleMesh.new()
 	stick_mesh.radius = 0.036
 	stick_mesh.height = 0.42
 	stick_mesh.radial_segments = 8
 	stick_mesh.rings = 3
-	_mm_props = _create_mm_node(stick_mesh, _prop_indices.size() * 2, _make_crowd_mat(false, 0.012), "CrowdCheerSticks")
+	var prop_mat: Material
+	if _is_christmas_concert:
+		var glow_mat := StandardMaterial3D.new()
+		glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		glow_mat.vertex_color_use_as_albedo = true
+		prop_mat = glow_mat
+	else:
+		prop_mat = _make_crowd_mat(false, 0.012)
+	_mm_props = _create_mm_node(stick_mesh, _prop_indices.size() * 2, prop_mat, "CrowdCheerSticks")
 
 	# Assign diverse, lively per-spectator colors!
 	var skin_colors: Array[Color] = []
@@ -470,8 +489,10 @@ func _build_multimeshes() -> void:
 			var spec_idx := int(bucket[bi])
 			mm_h.set_instance_color(bi, hair_colors[spec_idx])
 
+	var active_props: Array[Color] = XMAS_PROP_PALETTE if _is_christmas_concert else PROP_PALETTE
+	var prop_boost := 1.45 if _is_christmas_concert else 1.0
 	for pi: int in range(_prop_indices.size()):
-		var p_col := PROP_PALETTE[_rng.randi_range(0, PROP_PALETTE.size() - 1)]
+		var p_col := active_props[_rng.randi_range(0, active_props.size() - 1)] * prop_boost
 		_mm_props.set_instance_color(pi * 2, p_col)
 		_mm_props.set_instance_color(pi * 2 + 1, p_col)
 
@@ -512,9 +533,10 @@ func _build_festival_pennants(hw: float, hl: float) -> void:
 			xforms.append(Transform3D(b, Vector3(sx * (perim_x + 5.1), 5.05 - sag, fz)))
 
 	var mm := _create_mm_node(flag_mesh, xforms.size(), f_mat, "FestivalPennants")
+	var flag_pal: Array[Color] = XMAS_PROP_PALETTE if _is_christmas_concert else PROP_PALETTE
 	for k: int in range(xforms.size()):
 		mm.set_instance_transform(k, xforms[k])
-		mm.set_instance_color(k, PROP_PALETTE[k % PROP_PALETTE.size()])
+		mm.set_instance_color(k, flag_pal[k % flag_pal.size()])
 
 
 func _build_confetti_system() -> void:

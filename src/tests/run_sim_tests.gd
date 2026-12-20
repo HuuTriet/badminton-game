@@ -59,8 +59,12 @@ func _run_all_tests() -> void:
 		"res://assets/textures/preview_racket_phoenix.png",
 		"res://assets/textures/court_kyoto_sakura.png",
 		"res://assets/textures/court_cyber_dome.png",
+		"res://assets/textures/court_christmas_concert.png",
+		"res://assets/textures/preview_court_christmas.png",
 		"res://assets/materials/mat_court_sakura.tres",
 		"res://assets/materials/mat_court_cyber.tres",
+		"res://assets/materials/mat_court_christmas.tres",
+		"res://assets/audio/sfx/christmas_chime.wav",
 		"res://assets/audio/sfx/perfect_hit.wav",
 		"res://assets/audio/sfx/jump_whoosh.wav",
 		"res://assets/audio/sfx/dash_step.wav",
@@ -287,6 +291,7 @@ func _run_all_tests() -> void:
 		{"id": "tokyo_night", "floor_material": "res://assets/materials/mat_court_neon.tres", "surround_color": "#10162c"},
 		{"id": "kyoto_sakura", "floor_material": "res://assets/materials/mat_court_sakura.tres", "surround_color": "#3d223c"},
 		{"id": "cyber_dome", "floor_material": "res://assets/materials/mat_court_cyber.tres", "surround_color": "#08142a"},
+		{"id": "christmas_concert", "floor_material": "res://assets/materials/mat_court_christmas.tres", "surround_color": "#0b162c"},
 	]:
 		for vt: int in [0, 1]:
 			court_node.rebuild(singles, cid_cfg, physics, vt)

@@ -44,7 +44,7 @@ var data: Dictionary = {
 	"mmr": 1000,
 	"stats": {"matches_played": 0, "wins": 0, "losses": 0, "smashes": 0, "drops": 0, "trophies": 0, "peak_speed_kmh": 0},
 	"achievements": {},
-	"equipped": {"outfit_id": "blaze_red", "racket_id": "solar_flame", "court_id": "indoor_maple"},
+	"equipped": {"outfit_id": "blaze_red", "racket_id": "solar_flame", "court_id": "christmas_concert"},
 	"unlocked": {
 		"outfits": [
 			"blaze_red", "striker_blue", "phantom_black", "sakura_white",
@@ -55,7 +55,7 @@ var data: Dictionary = {
 			"glacier_edge", "plasma_volt", "sakura_bloom", "imperial_phoenix",
 		],
 		"courts": [
-			"indoor_maple", "sunset_beach", "tokyo_night", "kyoto_sakura", "cyber_dome",
+			"christmas_concert", "indoor_maple", "sunset_beach", "tokyo_night", "kyoto_sakura", "cyber_dome",
 		],
 	},
 }
@@ -88,10 +88,16 @@ func _ensure_expanded_defaults() -> void:
 			o_list.append(oid)
 	unlocked["outfits"] = o_list
 	var c_list: Array = unlocked.get("courts", [])
-	for cid: String in ["indoor_maple", "sunset_beach", "tokyo_night", "kyoto_sakura", "cyber_dome"]:
+	for cid: String in ["christmas_concert", "indoor_maple", "sunset_beach", "tokyo_night", "kyoto_sakura", "cyber_dome"]:
 		if not c_list.has(cid):
 			c_list.append(cid)
 	unlocked["courts"] = c_list
+	# One-time Winter Concert Edition showcase: auto-equip Christmas Concert Dome on first v2.4 boot!
+	if not bool(data.get("xmas_concert_featured_v24", false)):
+		data["xmas_concert_featured_v24"] = true
+		var eq_c: Dictionary = data.get("equipped", {})
+		eq_c["court_id"] = "christmas_concert"
+		data["equipped"] = eq_c
 	var r_list: Array = unlocked.get("rackets", [])
 	for rid: String in ["solar_flame", "aero_swift", "glacier_edge", "plasma_volt", "sakura_bloom", "imperial_phoenix"]:
 		if not r_list.has(rid):
@@ -112,7 +118,7 @@ func _load_offline_profile() -> void:
 	var parsed: Variant = JSON.parse_string(txt)
 	if parsed is Dictionary:
 		var d := parsed as Dictionary
-		for k: String in ["display_name", "level", "xp", "coins", "mmr", "stats", "achievements", "equipped", "unlocked"]:
+		for k: String in ["display_name", "level", "xp", "coins", "mmr", "stats", "achievements", "equipped", "unlocked", "xmas_concert_featured_v24"]:
 			if d.has(k):
 				data[k] = d[k]
 
