@@ -1,7 +1,7 @@
 class_name MenuBackdrop3D
 extends Node3D
 
-# Clean sunlit 3D Badminton Arena showcasing a randomly picked Chibi athlete + equipped racket!
+# Grand sunlit 3D Badminton Arena showcasing the player's equipped Hero + Racket + Court!
 const COURT_SCENE: PackedScene = preload("res://src/gameplay/court/court_arena.tscn")
 const PLAYER_SCENE: PackedScene = preload("res://src/gameplay/player/player_unit.tscn")
 const SHUTTLE_SCENE: PackedScene = preload("res://src/gameplay/shuttle/shuttlecock.tscn")
@@ -14,12 +14,9 @@ var _world_env: WorldEnvironment
 var _sun: DirectionalLight3D
 var _mode: StringName = &"title"
 var _time: float = 0.0
-var _display_outfit_id: String = ""
 
 
 func _ready() -> void:
-	var pool: Array[String] = ["blaze_red", "striker_blue", "phantom_black", "sakura_white"]
-	_display_outfit_id = pool[randi() % pool.size()]
 	_setup_env()
 	_court = COURT_SCENE.instantiate() as CourtArena
 	add_child(_court)
@@ -61,7 +58,7 @@ func refresh_loadout() -> void:
 	var mode_data := CatalogDB.build_mode_data(&"1v1")
 	var court_cfg := CatalogDB.get_court(ProfileStore.get_equipped_court_id())
 	var racket_cfg := CatalogDB.get_racket(ProfileStore.get_equipped_racket_id())
-	var outfit_cfg := CatalogDB.get_outfit(_display_outfit_id)
+	var outfit_cfg := CatalogDB.get_outfit(ProfileStore.get_equipped_outfit_id())
 
 	_apply_sky(str(court_cfg.get("id", "indoor_maple")), court_cfg)
 	_court.rebuild(mode_data, court_cfg, CatalogDB.physics)
@@ -72,13 +69,15 @@ func refresh_loadout() -> void:
 	_hero = PLAYER_SCENE.instantiate() as PlayerUnit
 	add_child(_hero)
 	_hero.setup(0, 0, 0, false, CatalogDB.physics, outfit_cfg, racket_cfg)
+	var sk := _hero.get_hero_skill_cfg()
+	_hero.set_aura_state(0.32, sk["primary_color"] as Color)
 	_snap_framing()
 
 
 func _setup_env() -> void:
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.26, 0.58, 0.94)
-	sky_mat.sky_horizon_color = Color(0.74, 0.88, 0.98)
+	sky_mat.sky_top_color = Color(0.22, 0.54, 0.94)
+	sky_mat.sky_horizon_color = Color(0.76, 0.89, 0.98)
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	var env := Environment.new()
@@ -88,34 +87,52 @@ func _setup_env() -> void:
 	env.ambient_light_color = Color(0.90, 0.93, 0.98)
 	env.ambient_light_energy = 0.44
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.78
-	env.glow_enabled = false
+	env.tonemap_exposure = 0.84
+	env.glow_enabled = true
+	env.glow_hdr_threshold = 1.06
+	env.glow_intensity = 0.48
+	env.glow_bloom = 0.14
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.76, 0.86, 0.96)
+	env.fog_density = 0.005
 	_world_env = WorldEnvironment.new()
 	_world_env.environment = env
 	add_child(_world_env)
 
 	_sun = DirectionalLight3D.new()
 	_sun.light_color = Color(1.0, 0.97, 0.92)
-	_sun.light_energy = 0.86
+	_sun.light_energy = 0.88
 	_sun.shadow_enabled = true
-	_sun.shadow_bias = 0.04
+	_sun.shadow_bias = 0.035
 	_sun.rotation_degrees = Vector3(-46.0, 32.0, 0.0)
 	add_child(_sun)
 
 
 func _apply_sky(cid: String, court_cfg: Dictionary) -> void:
-	var sm := _world_env.environment.sky.sky_material as ProceduralSkyMaterial
-	if cid == "tokyo_night":
-		sm.sky_top_color = Color(0.05, 0.08, 0.18)
-		sm.sky_horizon_color = Color(0.14, 0.22, 0.42)
+	var env := _world_env.environment
+	var sm := env.sky.sky_material as ProceduralSkyMaterial
+	if cid == "tokyo_night" or cid == "cyber_dome":
+		sm.sky_top_color = Color(0.03, 0.05, 0.15)
+		sm.sky_horizon_color = Color(0.14, 0.14, 0.38)
+		env.fog_light_color = Color(0.10, 0.15, 0.34)
+		env.glow_intensity = 0.65
+	elif cid == "kyoto_sakura":
+		sm.sky_top_color = Color(0.28, 0.20, 0.48)
+		sm.sky_horizon_color = Color(0.98, 0.68, 0.78)
+		env.fog_light_color = Color(0.92, 0.72, 0.82)
+		env.glow_intensity = 0.54
 	elif cid == "sunset_beach":
-		sm.sky_top_color = Color(0.24, 0.62, 0.98)
-		sm.sky_horizon_color = Color(0.98, 0.80, 0.58)
+		sm.sky_top_color = Color(0.20, 0.50, 0.92)
+		sm.sky_horizon_color = Color(1.00, 0.72, 0.44)
+		env.fog_light_color = Color(0.98, 0.80, 0.62)
+		env.glow_intensity = 0.50
 	else:
-		sm.sky_top_color = Color(0.26, 0.58, 0.94)
-		sm.sky_horizon_color = Color(0.74, 0.88, 0.98)
-	_world_env.environment.ambient_light_energy = float(court_cfg.get("ambient_energy", 0.44))
-	_sun.light_energy = float(court_cfg.get("sun_energy", 0.86))
+		sm.sky_top_color = Color(0.22, 0.54, 0.94)
+		sm.sky_horizon_color = Color(0.76, 0.89, 0.98)
+		env.fog_light_color = Color(0.76, 0.86, 0.96)
+		env.glow_intensity = 0.48
+	env.ambient_light_energy = float(court_cfg.get("ambient_energy", 0.44))
+	_sun.light_energy = float(court_cfg.get("sun_energy", 0.88))
 
 
 func _process(delta: float) -> void:
@@ -132,7 +149,7 @@ func _process(delta: float) -> void:
 		_shuttle.hold_at(sp)
 		_shuttle.rotate_y(delta * 1.8)
 		if _court != null:
-			_court.step_crowd(delta, sp, 1)
+			_court.step_arena(delta, sp, 1)
 
 	var desired_cam := Vector3(0.05, 1.22, 5.85) if _mode == &"locker" else Vector3(-0.42 + sin(_time * 0.30) * 0.18, 1.62, 6.20)
 	var desired_look := Vector3(-0.30, 0.72, 2.55) if _mode == &"locker" else Vector3(0.45, 0.80, 1.40)

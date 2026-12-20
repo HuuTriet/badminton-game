@@ -72,6 +72,12 @@ var _mm_feet: MultiMesh
 var _mm_hairs: Array[MultiMesh] = []
 var _mm_props: MultiMesh
 var _head_mat: ShaderMaterial
+var _head_xforms: Array[Transform3D] = []
+var _hand_r_xforms: Array[Transform3D] = []
+var _hand_l_xforms: Array[Transform3D] = []
+var _crowd_step_accum: float = 0.0
+var smooth_mode: bool = false
+var _far_sign: float = -1.0
 
 # Confetti celebration MultiMesh (96 colorful fluttering comic strips!)
 const CONFETTI_MAX: int = 96
@@ -96,10 +102,11 @@ var _rally_tension: float = 0.0
 var _rng := RandomNumberGenerator.new()
 
 
-func build_for_court(mode: MatchModeData, court_cfg: Dictionary) -> void:
+func build_for_court(mode: MatchModeData, court_cfg: Dictionary, viewer_team: int = 0) -> void:
 	for c in get_children():
 		c.queue_free()
 
+	_far_sign = -1.0 if viewer_team == 0 else 1.0
 	_rng.seed = hash(str(court_cfg.get("id", "indoor_maple"))) ^ 0x4A7C15
 	_base_pos = PackedVector3Array()
 	_base_yaw = PackedFloat32Array()
@@ -116,9 +123,7 @@ func build_for_court(mode: MatchModeData, court_cfg: Dictionary) -> void:
 	var hw := mode.court_half_width    # 3.05
 	var hl := mode.court_half_length   # 6.70
 
-	# 1. Always seat a cute Chibi Umpire cleanly atop the referee stand!
-	_add_spectator(Vector3(-(hw + 1.22), 1.58, 0.0), PI * 0.5, 0.92, 2, false, 0.50)
-
+	# Animated Umpire3D sits cleanly on the referee stand (no duplicate static crowd dummy!)
 	if cid == "sunset_beach":
 		_populate_beach_crowd(hw, hl)
 	else:
@@ -126,6 +131,10 @@ func build_for_court(mode: MatchModeData, court_cfg: Dictionary) -> void:
 		_build_festival_pennants(hw, hl)
 
 	_count = _base_pos.size()
+	_head_xforms.resize(_count)
+	_hand_r_xforms.resize(_count)
+	_hand_l_xforms.resize(_count)
+	_crowd_step_accum = 1.0
 	_build_multimeshes()
 	_build_confetti_system()
 	step_crowd(0.016, Vector3(0.0, 1.5, 0.0), 0)
@@ -150,11 +159,13 @@ func _populate_indoor_bleachers(hw: float, hl: float) -> void:
 	var perim_x := hw + 3.15
 	var perim_z := hl + 4.10
 
-	# A. Back bleachers behind far court (4 tiers, facing +Z straight toward camera!)
+	# A. Back bleachers behind far court (4 tiers, facing inward straight toward viewer camera!)
+	var far_yaw := 0.0 if _far_sign < 0.0 else PI
+	var in_z := -_far_sign
 	for tier: int in range(4):
 		var ty := 0.55 + float(tier) * 0.68
 		var seat_y := ty + 0.30
-		var tz := -(perim_z + 1.0 + float(tier) * 1.10) + 0.14
+		var tz := _far_sign * (perim_z + 1.0 + float(tier) * 1.10) + in_z * 0.14
 		var x_cur := -9.4 + _rng.randf_range(0.0, 0.35)
 		while x_cur <= 9.4:
 			# Leave natural small gaps so stands look organic, ~86% packed!
@@ -166,7 +177,7 @@ func _populate_indoor_bleachers(hw: float, hl: float) -> void:
 				var prop := _rng.randf() < 0.46
 				_add_spectator(
 					Vector3(x_cur + jx, seat_y, tz + jz),
-					_rng.randf_range(-0.22, 0.22),
+					far_yaw + _rng.randf_range(-0.22, 0.22),
 					_rng.randf_range(0.92, 1.08),
 					bias,
 					prop,
@@ -222,8 +233,8 @@ func _populate_indoor_bleachers(hw: float, hl: float) -> void:
 	# Far corner standing fans outside opponent silhouette lane
 	for cx: float in [-6.8, -5.6, 5.6, 6.8]:
 		_add_spectator(
-			Vector3(cx, 0.0, -(perim_z - 0.70) + _rng.randf_range(-0.15, 0.15)),
-			_rng.randf_range(-0.22, 0.22),
+			Vector3(cx, 0.0, _far_sign * (perim_z - 0.70) + _rng.randf_range(-0.15, 0.15)),
+			far_yaw + _rng.randf_range(-0.22, 0.22),
 			_rng.randf_range(0.95, 1.06),
 			0 if cx < 0.0 else 1,
 			_rng.randf() < 0.55,
@@ -244,16 +255,17 @@ func _populate_indoor_bleachers(hw: float, hl: float) -> void:
 
 
 func _populate_beach_crowd(hw: float, hl: float) -> void:
-	# Far shoreline cheering spectators (2 staggered rows facing +Z!)
+	# Far shoreline cheering spectators (2 staggered rows facing viewer camera!)
+	var far_yaw := 0.0 if _far_sign < 0.0 else PI
 	for row: int in range(2):
-		var tz := -(hl + 2.5 + float(row) * 1.15)
+		var tz := _far_sign * (hl + 2.5 + float(row) * 1.15)
 		var x_cur := -7.2
 		while x_cur <= 7.2:
 			if _rng.randf() < 0.80:
 				var wave_t := 0.25 + ((x_cur + 7.2) / 14.4) * 0.50
 				_add_spectator(
 					Vector3(x_cur + _rng.randf_range(-0.18, 0.18), 0.0, tz + _rng.randf_range(-0.20, 0.20)),
-					_rng.randf_range(-0.25, 0.25),
+					far_yaw + _rng.randf_range(-0.25, 0.25),
 					_rng.randf_range(0.92, 1.08),
 					_rng.randi_range(0, 1),
 					_rng.randf() < 0.45,
@@ -468,7 +480,7 @@ func _build_festival_pennants(hw: float, hl: float) -> void:
 	# Vibrant triangular sports-festival pennant bunting strung across upper gym walls!
 	var perim_x := hw + 3.15
 	var perim_z := hl + 4.10
-	var far_z := -(perim_z + 5.2)
+	var far_z := _far_sign * (perim_z + 5.2)
 
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -495,7 +507,7 @@ func _build_festival_pennants(hw: float, hl: float) -> void:
 		var b := Basis(Vector3.UP, -sx * PI * 0.5)
 		for j: int in range(12):
 			var u := float(j) / 11.0
-			var fz := lerpf(-14.5, 4.5, u)
+			var fz := lerpf(_far_sign * 14.5, -_far_sign * 4.5, u)
 			var sag := sin(u * PI) * 0.65
 			xforms.append(Transform3D(b, Vector3(sx * (perim_x + 5.1), 5.05 - sag, fz)))
 
@@ -548,8 +560,8 @@ func _spawn_confetti_burst(amount: int) -> void:
 		var origin: Vector3
 		var vel: Vector3
 		if side == 0:
-			origin = Vector3(_rng.randf_range(-8.0, 8.0), _rng.randf_range(2.4, 4.4), -10.8)
-			vel = Vector3(_rng.randf_range(-2.2, 2.2), _rng.randf_range(3.8, 7.2), _rng.randf_range(2.2, 5.2))
+			origin = Vector3(_rng.randf_range(-8.0, 8.0), _rng.randf_range(2.4, 4.4), _far_sign * 10.8)
+			vel = Vector3(_rng.randf_range(-2.2, 2.2), _rng.randf_range(3.8, 7.2), -_far_sign * _rng.randf_range(2.2, 5.2))
 		elif side == 1:
 			origin = Vector3(-8.4, _rng.randf_range(2.0, 4.2), _rng.randf_range(-8.0, 5.5))
 			vel = Vector3(_rng.randf_range(2.2, 5.4), _rng.randf_range(3.6, 6.8), _rng.randf_range(-1.8, 1.8))
@@ -590,12 +602,16 @@ func step_crowd(real_dt: float, shuttle_pos: Vector3, rally_hits: int) -> void:
 	if _head_mat != null:
 		_head_mat.set_shader_parameter("cheer_open", energy)
 
-	var head_xforms: Array[Transform3D] = []
-	head_xforms.resize(_count)
-	var hand_r_xforms: Array[Transform3D] = []
-	hand_r_xforms.resize(_count)
-	var hand_l_xforms: Array[Transform3D] = []
-	hand_l_xforms.resize(_count)
+	# In Smooth / WebGL2 / Mobile mode, upload 175-fan MultiMesh transforms at crisp 30Hz (cuts transform writes 50%!)
+	if smooth_mode and _hype_level < 0.5 and not _confetti_active:
+		_crowd_step_accum += dt
+		if _crowd_step_accum < (1.0 / 30.0):
+			return
+		_crowd_step_accum = 0.0
+
+	var head_xforms := _head_xforms
+	var hand_r_xforms := _hand_r_xforms
+	var hand_l_xforms := _hand_l_xforms
 
 	for i: int in range(_count):
 		var bp := _base_pos[i]

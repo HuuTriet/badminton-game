@@ -1,18 +1,41 @@
 class_name BotInputProvider
 extends InputProvider
 
-# Clean 3D behind-court Badminton AI (1v1 & 2v2 Doubles)
+# Smart 3-Tier Badminton AI (easy / normal / pro) with human-like reaction time & tactical placement!
+var difficulty: String = "normal"
 var _serve_delay: float = 0.0
+var _react_timer: float = 0.0
+var _last_seen_hitter: int = -1
 var _rng := RandomNumberGenerator.new()
 
 
-func _init() -> void:
+func _init(p_difficulty: String = "normal") -> void:
+	difficulty = p_difficulty
 	_rng.randomize()
+
+
+func _speed_cap() -> float:
+	match difficulty:
+		"easy":
+			return 0.78
+		"pro":
+			return 1.00
+		_:
+			return 0.91
+
+
+func _react_delay_for(shuttle: Shuttlecock) -> float:
+	var base := 0.20 if difficulty == "easy" else (0.04 if difficulty == "pro" else 0.10)
+	# Realistic human-like shock delay against Hero Ultimate Skills so well-aimed Ultimates feel rewarding!
+	if shuttle != null and shuttle.active_skill_id != &"":
+		base += 0.24 if difficulty == "easy" else (0.08 if difficulty == "pro" else 0.16)
+	return base
 
 
 func sample(dt: float, ctx: Dictionary) -> InputFrame:
 	var me: PlayerUnit = ctx["player"]
 	var teammates: Array[PlayerUnit] = ctx["teammates"]
+	var opponents: Array = ctx.get("opponents", [])
 	var shuttle: Shuttlecock = ctx["shuttle"]
 	var mode: MatchModeData = ctx["mode"]
 	var rules: MatchRules = ctx["rules"]
@@ -23,39 +46,51 @@ func sample(dt: float, ctx: Dictionary) -> InputFrame:
 	frame.tick = int(ctx["tick"])
 
 	if rules.phase == MatchRules.Phase.SERVE:
+		_react_timer = 0.0
+		_last_seen_hitter = -1
 		if is_server:
 			_serve_delay += dt
-			if _serve_delay >= 0.70:
+			var wait_s := 0.85 if difficulty == "easy" else (0.58 if difficulty == "pro" else 0.72)
+			if _serve_delay >= wait_s:
 				_serve_delay = 0.0
 				frame.action_bits |= InputFrame.ACTION_DROP if _rng.randf() < 0.45 else InputFrame.ACTION_CLEAR
 		else:
-			_move_to(frame, me.global_position, rules.get_player_serve_position(me.team, me.role_index), 0.24)
+			_move_to(frame, me.global_position, rules.get_player_serve_position(me.team, me.role_index), 0.24, 0.85)
 		return frame
 
 	_serve_delay = 0.0
 	if rules.phase != MatchRules.Phase.RALLY or not shuttle.active_in_flight:
-		_move_to(frame, me.global_position, home_pos, 0.28)
+		_move_to(frame, me.global_position, home_pos, 0.28, _speed_cap())
+		return frame
+
+	# Trigger brief human-like reaction window whenever the opposing team strikes!
+	if rules.last_hitter_team != _last_seen_hitter:
+		_last_seen_hitter = rules.last_hitter_team
+		if rules.last_hitter_team != me.team:
+			_react_timer = _react_delay_for(shuttle)
+	if _react_timer > 0.0:
+		_react_timer = maxf(0.0, _react_timer - dt)
+		_move_to(frame, me.global_position, home_pos, 0.35, 0.45)
 		return frame
 
 	var land := shuttle.predicted_landing
 	var coming_to_me := (me.team == 0 and land.z > -0.1) or (me.team == 1 and land.z < 0.1)
-	# Smart BWF leave: if serve/shot is clearly heading OUT or into wrong serve box, let it drop!
 	if coming_to_me and not shuttle.predicted_in_bounds and not shuttle.is_serve_toss:
 		if rules.is_serve_flight:
-			_move_to(frame, me.global_position, home_pos, 0.30)
+			_move_to(frame, me.global_position, home_pos, 0.30, _speed_cap())
 			return frame
 		var rw := mode.get_rally_half_width()
-		if absf(land.x) > rw + 0.35 or absf(land.z) > mode.court_half_length + 0.35:
-			_move_to(frame, me.global_position, home_pos, 0.30)
+		var leave_margin := 0.55 if difficulty == "easy" else (0.24 if difficulty == "pro" else 0.35)
+		if absf(land.x) > rw + leave_margin or absf(land.z) > mode.court_half_length + leave_margin:
+			_move_to(frame, me.global_position, home_pos, 0.30, _speed_cap())
 			return frame
 
-	# BWF Law 11.4: in Doubles, only the official diagonal receiver chases & returns the serve!
 	if mode.is_doubles() and rules.is_serve_flight and me.team != rules.serving_team:
 		if me.role_index != rules.receiving_role:
-			_move_to(frame, me.global_position, home_pos, 0.32)
+			_move_to(frame, me.global_position, home_pos, 0.32, _speed_cap())
 			return frame
 	elif not coming_to_me or not _is_best_chaser(me, teammates, land):
-		_move_to(frame, me.global_position, home_pos, 0.32)
+		_move_to(frame, me.global_position, home_pos, 0.32, _speed_cap())
 		return frame
 
 	var rally_w := mode.get_rally_half_width()
@@ -64,19 +99,59 @@ func sample(dt: float, ctx: Dictionary) -> InputFrame:
 		0.0,
 		clampf(land.z, -mode.court_half_length - 0.35, mode.court_half_length + 0.35)
 	)
-	_move_to(frame, me.global_position, target, 0.20)
+	_move_to(frame, me.global_position, target, 0.20, _speed_cap())
+
+	# Pro AI can quick-dash to rescue sharp wide drops!
+	var dist_to_land := Vector2(target.x - me.global_position.x, target.z - me.global_position.z).length()
+	if difficulty == "pro" and dist_to_land > 2.8 and shuttle.time_to_land < 0.42 and shuttle.time_to_land > 0.12 and me.dash_cooldown <= 0.0:
+		frame.action_bits |= InputFrame.ACTION_DASH
+
+	# Aim away from primary opponent on normal/pro for fun tactical rallies!
+	var opp_x := 0.0
+	if not opponents.is_empty():
+		opp_x = (opponents[0] as PlayerUnit).global_position.x
+	var open_side := -1.0 if opp_x >= 0.0 else 1.0
+	if difficulty == "easy" and _rng.randf() < 0.60:
+		open_side = _rng.randf_range(-0.65, 0.65)
+	var fwd_z := -1.0 if me.team == 0 else 1.0
+	frame.aim_world = Vector2(
+		clampf(open_side * _rng.randf_range(0.8, rally_w * 0.85), -rally_w * 0.88, rally_w * 0.88),
+		fwd_z * _rng.randf_range(3.2, 5.8)
+	)
+	frame.has_aim = true
 
 	var d_flat := Vector2(shuttle.global_position.x - me.global_position.x, shuttle.global_position.z - me.global_position.z).length()
 	var dy := absf(shuttle.global_position.y - (me.global_position.y + 1.1))
 
-	if d_flat <= 1.55 and dy <= 1.80 and me.hit_cooldown <= 0.0:
+	var skill_chance := 0.10 if difficulty == "easy" else (0.55 if difficulty == "pro" else 0.28)
+	if me.skill_ready and me.hit_cooldown <= 0.0:
+		var sid: StringName = me.get_hero_skill_cfg().get("skill_id", &"")
+		var can_bot_cast := false
+		if sid == &"dragon_thunder":
+			can_bot_cast = (not me.is_overdrive_active()) and _rng.randf() < (skill_chance * 0.08)
+		elif sid == &"plasma_zigzag":
+			can_bot_cast = d_flat >= 2.6 and d_flat <= 8.5 and shuttle.global_position.y >= 0.35 and shuttle.global_position.y <= 1.8 and _rng.randf() < skill_chance
+		elif sid == &"imperial_phoenix":
+			can_bot_cast = d_flat <= 4.2 and shuttle.global_position.y >= 0.16 and shuttle.global_position.y <= 1.15 and _rng.randf() < skill_chance
+		else:
+			can_bot_cast = d_flat <= 2.55 and shuttle.global_position.y >= 1.15 and _rng.randf() < skill_chance
+		if can_bot_cast:
+			frame.action_bits |= InputFrame.ACTION_SKILL
+			return frame
+
+	if d_flat <= 1.56 and dy <= 1.88 and me.hit_cooldown <= 0.0:
 		var roll := _rng.randf()
-		if shuttle.global_position.y >= 1.90 and roll < 0.42:
+		var smash_p := 0.16 if difficulty == "easy" else (0.62 if difficulty == "pro" else 0.38)
+		var drop_p := 0.30 if difficulty == "easy" else (0.72 if difficulty == "pro" else 0.56)
+		if shuttle.global_position.y >= 1.78 and roll < smash_p:
 			frame.action_bits |= InputFrame.ACTION_SMASH
-		elif absf(me.global_position.z) < 3.6 and roll < 0.72:
+			frame.aim_world.y = fwd_z * _rng.randf_range(2.8, 5.1)
+		elif absf(me.global_position.z) < 3.7 and roll < drop_p:
 			frame.action_bits |= InputFrame.ACTION_DROP
+			frame.aim_world.y = fwd_z * _rng.randf_range(1.25, 2.25)
 		else:
 			frame.action_bits |= InputFrame.ACTION_CLEAR
+			frame.aim_world.y = fwd_z * _rng.randf_range(5.2, mode.court_half_length - 0.45)
 
 	return frame
 
@@ -94,7 +169,7 @@ func _is_best_chaser(me: PlayerUnit, teammates: Array[PlayerUnit], land: Vector3
 	return best == me
 
 
-func _move_to(frame: InputFrame, from_p: Vector3, to_p: Vector3, dz: float) -> void:
+func _move_to(frame: InputFrame, from_p: Vector3, to_p: Vector3, dz: float, spd_mult: float = 1.0) -> void:
 	var delta := Vector2(to_p.x - from_p.x, to_p.z - from_p.z)
 	if delta.length() > dz:
-		frame.move_xz = delta.normalized()
+		frame.move_xz = delta.normalized() * spd_mult

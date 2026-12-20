@@ -10,6 +10,10 @@ extends Control
 var _backdrop: MenuBackdrop3D
 var _player_lbl: Label
 var _coins_lbl: Label
+var _hero_name_lbl: Label
+var _hero_skill_lbl: Label
+var _diff_buttons: Dictionary = {}
+var _pts_buttons: Dictionary = {}
 var _settings_btn: Button
 var _settings_modal: SettingsModal
 var _notice_panel: PanelContainer
@@ -20,6 +24,7 @@ var _lb_overlay: Control
 var _lb_rows_box: VBoxContainer
 var _lb_tab_1v1: Button
 var _lb_tab_2v2: Button
+var _lb_tab_ach: Button
 var _lb_mode: String = "1v1"
 
 
@@ -46,7 +51,7 @@ func _build_layout() -> void:
 
 	var sv := SubViewport.new()
 	sv.handle_input_locally = false
-	sv.msaa_3d = Viewport.MSAA_2X
+	sv.msaa_3d = Viewport.MSAA_DISABLED if UserSettings.is_smooth_graphics() else Viewport.MSAA_2X
 	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	svc.add_child(sv)
 
@@ -139,6 +144,73 @@ func _build_layout() -> void:
 	title.add_theme_constant_override("shadow_offset_y", 4)
 	vbox.add_child(title)
 
+	# Quick Hero + Ultimate Skill Selector right on the Title Lobby!
+	var hero_bar := PanelContainer.new()
+	hero_bar.add_theme_stylebox_override("panel", _make_pill_style(Color(0.08, 0.14, 0.24, 0.86), Color(1.0, 0.74, 0.22, 0.55), 14))
+	vbox.add_child(hero_bar)
+	var hb_pad := MarginContainer.new()
+	hb_pad.add_theme_constant_override("margin_left", 10)
+	hb_pad.add_theme_constant_override("margin_right", 10)
+	hb_pad.add_theme_constant_override("margin_top", 8)
+	hb_pad.add_theme_constant_override("margin_bottom", 8)
+	hero_bar.add_child(hb_pad)
+	var hb_row := HBoxContainer.new()
+	hb_row.add_theme_constant_override("separation", 8)
+	hb_pad.add_child(hb_row)
+
+	var prev_h := UIPalette.make_button("◀", &"glass", Vector2(36.0, 36.0), 14)
+	prev_h.pressed.connect(func() -> void: _cycle_hero(-1))
+	hb_row.add_child(prev_h)
+
+	var h_info := VBoxContainer.new()
+	h_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h_info.alignment = BoxContainer.ALIGNMENT_CENTER
+	h_info.add_theme_constant_override("separation", 1)
+	hb_row.add_child(h_info)
+	_hero_name_lbl = UIPalette.make_label("Sunny Yuna", 14, UIPalette.TEXT_PRIMARY, &"extrabold")
+	_hero_name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hero_skill_lbl = UIPalette.make_label("⚡ SOLAR METEOR", 11, UIPalette.ACCENT_AMBER, &"extrabold")
+	_hero_skill_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	h_info.add_child(_hero_name_lbl)
+	h_info.add_child(_hero_skill_lbl)
+
+	var next_h := UIPalette.make_button("▶", &"glass", Vector2(36.0, 36.0), 14)
+	next_h.pressed.connect(func() -> void: _cycle_hero(1))
+	hb_row.add_child(next_h)
+
+	# AI Difficulty & Match Points Quick Config Pills
+	var diff_row := HBoxContainer.new()
+	diff_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(diff_row)
+	for d_cfg in [["easy", "AI DỄ"], ["normal", "AI CHUẨN"], ["pro", "CAO THỦ"]]:
+		var did: String = d_cfg[0]
+		var db := UIPalette.make_button(str(d_cfg[1]), &"glass", Vector2(0.0, 32.0), 11)
+		db.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		db.pressed.connect(func() -> void:
+			GameBus.ui_clicked.emit()
+			UserSettings.ai_difficulty = did
+			UserSettings.save_settings()
+			_refresh_header()
+		)
+		diff_row.add_child(db)
+		_diff_buttons[did] = db
+
+	var pts_row := HBoxContainer.new()
+	pts_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(pts_row)
+	for p_cfg in [[7, "7 ĐIỂM"], [11, "11 ĐIỂM"], [21, "21Đ BWF"]]:
+		var pval: int = int(p_cfg[0])
+		var pb := UIPalette.make_button(str(p_cfg[1]), &"glass", Vector2(0.0, 30.0), 11)
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.pressed.connect(func() -> void:
+			GameBus.ui_clicked.emit()
+			UserSettings.match_points = pval
+			UserSettings.save_settings()
+			_refresh_header()
+		)
+		pts_row.add_child(pb)
+		_pts_buttons[pval] = pb
+
 	var mode_row := HBoxContainer.new()
 	mode_row.add_theme_constant_override("separation", 12)
 	vbox.add_child(mode_row)
@@ -180,16 +252,22 @@ func _build_layout() -> void:
 	dock.add_theme_constant_override("separation", 8)
 	vbox.add_child(dock)
 
-	var lb_btn := _make_dock_tile("XẾP HẠNG", "LIVE", UIPalette.ACCENT_MINT, false)
+	var lb_btn := _make_dock_tile("XẾP HẠNG", "LIVE • THÀNH TÍCH", UIPalette.ACCENT_MINT, false)
 	lb_btn.pressed.connect(_open_leaderboard)
 	dock.add_child(lb_btn)
 
-	var cup_btn := _make_dock_tile("GIẢI ĐẤU", "SẮP MỞ", UIPalette.ACCENT_AMBER, true)
-	cup_btn.pressed.connect(func() -> void: _show_notice("Giải Đấu Cúp Mùa — Đang phát triển!"))
+	var cup_btn := _make_dock_tile("GIẢI ĐẤU", "CÚP 8 ĐẤU THỦ", UIPalette.ACCENT_AMBER, false)
+	cup_btn.pressed.connect(func() -> void:
+		GameBus.ui_clicked.emit()
+		GameBus.request_open_tournament.emit()
+	)
 	dock.add_child(cup_btn)
 
-	var pvp_btn := _make_dock_tile("ONLINE", "SẮP MỞ", UIPalette.ACCENT_CYAN, true)
-	pvp_btn.pressed.connect(func() -> void: _show_notice("Ghép Trận PvP Online — Đang phát triển!"))
+	var pvp_btn := _make_dock_tile("ONLINE", "TOÀN CẦU · PvP", UIPalette.ACCENT_CYAN, false)
+	pvp_btn.pressed.connect(func() -> void:
+		GameBus.ui_clicked.emit()
+		GameBus.request_open_online_lobby.emit()
+	)
 	dock.add_child(pvp_btn)
 
 	# Subtle compact coming-soon toast pill directly beneath card
@@ -318,9 +396,19 @@ func _build_leaderboard_modal() -> void:
 	_lb_tab_2v2.pressed.connect(func() -> void: _switch_lb_mode("2v2"))
 	tabs.add_child(_lb_tab_2v2)
 
+	_lb_tab_ach = UIPalette.make_button("🏆 THÀNH TÍCH", &"glass", Vector2(0.0, 38.0), 12)
+	_lb_tab_ach.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lb_tab_ach.pressed.connect(func() -> void: _switch_lb_mode("achievements"))
+	tabs.add_child(_lb_tab_ach)
+
+	var lb_scroll := ScrollContainer.new()
+	lb_scroll.custom_minimum_size = Vector2(0.0, 310.0)
+	v.add_child(lb_scroll)
+
 	_lb_rows_box = VBoxContainer.new()
+	_lb_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_lb_rows_box.add_theme_constant_override("separation", 6)
-	v.add_child(_lb_rows_box)
+	lb_scroll.add_child(_lb_rows_box)
 
 
 func _open_leaderboard() -> void:
@@ -334,7 +422,64 @@ func _switch_lb_mode(mode_id: String) -> void:
 	_lb_mode = mode_id
 	_lb_tab_1v1.modulate = Color(1.0, 1.0, 1.0) if mode_id == "1v1" else Color(0.70, 0.76, 0.85)
 	_lb_tab_2v2.modulate = Color(1.0, 1.0, 1.0) if mode_id == "2v2" else Color(0.70, 0.76, 0.85)
-	_load_leaderboard(mode_id)
+	if _lb_tab_ach != null:
+		_lb_tab_ach.modulate = Color(1.0, 1.0, 1.0) if mode_id == "achievements" else Color(0.70, 0.76, 0.85)
+	if mode_id == "achievements":
+		_render_achievements_tab()
+	else:
+		_load_leaderboard(mode_id)
+
+
+func _render_achievements_tab() -> void:
+	for c in _lb_rows_box.get_children():
+		c.queue_free()
+	var stats: Dictionary = ProfileStore.data.get("stats", {})
+	var career := PanelContainer.new()
+	career.add_theme_stylebox_override("panel", _make_pill_style(Color(0.09, 0.17, 0.28, 0.90), UIPalette.ACCENT_CYAN, 12))
+	var cp := MarginContainer.new()
+	cp.add_theme_constant_override("margin_left", 14)
+	cp.add_theme_constant_override("margin_right", 14)
+	cp.add_theme_constant_override("margin_top", 8)
+	cp.add_theme_constant_override("margin_bottom", 8)
+	career.add_child(cp)
+	var cl := UIPalette.make_label(
+		"SỰ NGHIỆP: %d Trận (%d Thắng) • %d Smash • 🚀 %d KM/H • 🏆 %d Cúp" % [
+			int(stats.get("matches_played", 0)),
+			int(stats.get("wins", 0)),
+			int(stats.get("smashes", 0)),
+			int(stats.get("peak_speed_kmh", 0)),
+			int(stats.get("trophies", 0)),
+		],
+		11, UIPalette.ACCENT_CYAN, &"extrabold"
+	)
+	cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cp.add_child(cl)
+	_lb_rows_box.add_child(career)
+
+	for ach: Dictionary in ProfileStore.get_achievements_status():
+		var unlocked := bool(ach.get("unlocked", false))
+		var row := PanelContainer.new()
+		var bg := Color(0.10, 0.28, 0.24, 0.88) if unlocked else Color(0.08, 0.12, 0.22, 0.76)
+		var bdr := UIPalette.ACCENT_MINT if unlocked else Color(1.0, 1.0, 1.0, 0.14)
+		row.add_theme_stylebox_override("panel", _make_pill_style(bg, bdr, 12))
+		var p := MarginContainer.new()
+		p.add_theme_constant_override("margin_left", 12)
+		p.add_theme_constant_override("margin_right", 12)
+		p.add_theme_constant_override("margin_top", 7)
+		p.add_theme_constant_override("margin_bottom", 7)
+		row.add_child(p)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 10)
+		p.add_child(h)
+		h.add_child(UIPalette.make_label(str(ach.get("icon", "🏅")), 18, UIPalette.TEXT_PRIMARY, &"extrabold"))
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(info)
+		info.add_child(UIPalette.make_label(str(ach.get("title", "")), 13, UIPalette.TEXT_PRIMARY if unlocked else Color(0.84, 0.88, 0.94), &"extrabold"))
+		info.add_child(UIPalette.make_label(str(ach.get("desc", "")), 10, UIPalette.TEXT_MUTED, &"medium"))
+		var badge := UIPalette.make_label("✓ ĐÃ ĐẠT" if unlocked else "+%d XU" % int(ach.get("reward_coins", 100)), 11, UIPalette.ACCENT_MINT if unlocked else UIPalette.ACCENT_AMBER, &"extrabold")
+		h.add_child(badge)
+		_lb_rows_box.add_child(row)
 
 
 func _load_leaderboard(mode_id: String) -> void:
@@ -437,13 +582,43 @@ func _show_notice(msg: String) -> void:
 	_notice_timer = 2.4
 
 
+func _cycle_hero(step: int) -> void:
+	GameBus.ui_clicked.emit()
+	var order := CatalogDB.outfit_order
+	if order.is_empty():
+		return
+	var cur := ProfileStore.get_equipped_outfit_id()
+	var idx := order.find(cur)
+	if idx < 0:
+		idx = 0
+	var next_id := order[(idx + step + order.size()) % order.size()]
+	var item := CatalogDB.get_outfit(next_id)
+	ProfileStore.unlock_and_equip("outfits", next_id, int(item.get("price_coins", 0)))
+
+
 func _refresh_header() -> void:
 	if _player_lbl != null:
 		var pname := str(ProfileStore.data.get("display_name", "YunaPlayer"))
 		var lv := int(ProfileStore.data.get("level", 1))
-		_player_lbl.text = "%s  •  LV.%d" % [pname, lv]
+		var mmr := int(ProfileStore.data.get("mmr", 1000))
+		var tier := ProfileStore.get_rank_tier(mmr)
+		_player_lbl.text = "%s  •  %s (%d)  •  LV.%d" % [pname, str(tier["badge"]), mmr, lv]
 	if _coins_lbl != null:
 		_coins_lbl.text = "%d XU" % int(ProfileStore.data.get("coins", 600))
+	var eq_oid := ProfileStore.get_equipped_outfit_id()
+	var sk := HeroSkillDB.get_skill_for_outfit(eq_oid)
+	var h_idx := HeroSkillDB.HERO_ORDER.find(eq_oid) + 1
+	if _hero_name_lbl != null:
+		_hero_name_lbl.text = "[%d/%d] %s %s" % [h_idx, HeroSkillDB.HERO_ORDER.size(), str(sk["hero_name"]), str(sk.get("number", ""))]
+	if _hero_skill_lbl != null:
+		_hero_skill_lbl.text = "%s  •  %s" % [str(sk.get("role_tag", "")), str(sk["badge"])]
+		_hero_skill_lbl.add_theme_color_override("font_color", sk["accent_color"] as Color)
+	for did: String in _diff_buttons.keys():
+		var db: Button = _diff_buttons[did]
+		db.modulate = UIPalette.ACCENT_MINT if did == UserSettings.ai_difficulty else Color(0.72, 0.78, 0.86, 0.82)
+	for pval: int in _pts_buttons.keys():
+		var pb: Button = _pts_buttons[pval]
+		pb.modulate = UIPalette.ACCENT_CYAN if pval == UserSettings.match_points else Color(0.72, 0.78, 0.86, 0.82)
 
 
 func _on_data_updated() -> void:

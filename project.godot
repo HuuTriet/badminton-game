@@ -19,6 +19,8 @@ BackendClient="*res://src/net/backend_client.gd"
 CatalogDB="*res://src/storage/catalog_db.gd"
 ProfileStore="*res://src/storage/profile_store.gd"
 AudioManager="*res://src/app/autoload/audio_manager.gd"
+OnlineManager="*res://src/net/online_manager.gd"
+TournamentManager="*res://src/data/tournament_manager.gd"
 
 [display]
 

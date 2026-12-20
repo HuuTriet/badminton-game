@@ -4,6 +4,24 @@ extends RefCounted
 const FONT_MEDIUM: FontFile = preload("res://assets/fonts/BeVietnamPro-Medium.ttf")
 const FONT_BOLD: FontFile = preload("res://assets/fonts/BeVietnamPro-Bold.ttf")
 const FONT_EXTRABOLD: FontFile = preload("res://assets/fonts/BeVietnamPro-ExtraBold.ttf")
+const FONT_EMOJI: FontFile = preload("res://assets/fonts/UIEmojiColorFallback.ttf")
+const FONT_SYMBOLS: FontFile = preload("res://assets/fonts/UISymbolsFallback.ttf")
+const FONT_ARROWS: FontFile = preload("res://assets/fonts/UIArrowsFallback.ttf")
+
+static var _fallbacks_wired: bool = false
+
+
+static func ensure_font_fallbacks() -> void:
+	if _fallbacks_wired:
+		return
+	_fallbacks_wired = true
+	var fb: Array[Font] = [FONT_EMOJI, FONT_SYMBOLS, FONT_ARROWS]
+	for base_font: FontFile in [FONT_MEDIUM, FONT_BOLD, FONT_EXTRABOLD]:
+		base_font.fallbacks = fb
+	# Also configure Godot's default project theme font so every Control inherits full Vietnamese + Emoji + Symbols!
+	var proj_theme := ThemeDB.get_project_theme()
+	if proj_theme != null:
+		proj_theme.default_font = FONT_BOLD
 
 const BG_GLASS: Color = Color(0.07, 0.11, 0.19, 0.80)
 const BG_LIGHT_CARD: Color = Color(0.97, 0.98, 1.0, 0.95)
@@ -42,6 +60,7 @@ static func make_light_pill(radius: int = 16) -> StyleBoxFlat:
 
 
 static func make_label(text: String, font_size: int, color: Color = TEXT_PRIMARY, weight: StringName = &"bold") -> Label:
+	ensure_font_fallbacks()
 	var lbl := Label.new()
 	lbl.text = text
 	var f: FontFile = FONT_EXTRABOLD if weight == &"extrabold" else (FONT_MEDIUM if weight == &"medium" else FONT_BOLD)
@@ -52,6 +71,7 @@ static func make_label(text: String, font_size: int, color: Color = TEXT_PRIMARY
 
 
 static func make_button(text: String, variant: StringName = &"primary", min_size: Vector2 = Vector2(120.0, 44.0), font_size: int = 15) -> Button:
+	ensure_font_fallbacks()
 	var btn := Button.new()
 	btn.text = text
 	btn.custom_minimum_size = min_size

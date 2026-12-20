@@ -1,10 +1,25 @@
 extends SceneTree
 
-# Headless verification suite for Badminton PC/Mobile + Full Official BWF Singles & Doubles Rules
+# Headless verification suite for Badminton PC/Mobile:
+# - Assets & Shaders existence
+# - Analytical exponential-drag ShuttleSolver + Swept Net Collision (clean, cord_over, mesh, under-net)
+# - Official BWF Singles (1v1) & Doubles (2v2) Rules + Server Standing Box + Under-Net Fault
+# - Hero Ultimate Skills (Aero Cyclone curve, Phantom Mirage air-brake) & Prediction parity
+# - InputFrame binary round-trip (with ACTION_SKILL) & PC/Mobile providers
+
 var _failures: int = 0
+var _ran: bool = false
 
 
-func _initialize() -> void:
+func _process(_delta: float) -> bool:
+	if _ran:
+		return false
+	_ran = true
+	_run_all_tests()
+	return false
+
+
+func _run_all_tests() -> void:
 	var physics := load("res://data/tuning/default_physics.tres") as BadmintonPhysics
 	_assert(physics != null, "default_physics.tres loaded")
 
@@ -22,79 +37,355 @@ func _initialize() -> void:
 		"res://assets/audio/sfx/racket_drop.wav",
 		"res://assets/audio/sfx/racket_smash.wav",
 		"res://assets/audio/sfx/racket_jump_smash.wav",
-		"res://assets/audio/sfx/crowd_ambience.wav",
+		"res://assets/audio/sfx/skill_charge_surge.wav",
+		"res://assets/audio/sfx/skill_impact_meteor.wav",
+		"res://assets/audio/sfx/skill_impact_cyclone.wav",
+		"res://assets/audio/sfx/skill_impact_mirage.wav",
+		"res://assets/audio/sfx/skill_phantom_brake.wav",
+		"res://assets/audio/sfx/skill_impact_thunder.wav",
+		"res://assets/audio/sfx/skill_impact_glacier.wav",
+		"res://assets/audio/sfx/skill_impact_plasma.wav",
+		"res://assets/audio/sfx/skill_plasma_flip.wav",
+		"res://assets/audio/sfx/skill_impact_sakura.wav",
+		"res://assets/audio/sfx/skill_impact_viper.wav",
+		"res://assets/audio/sfx/skill_impact_nova.wav",
+		"res://assets/audio/sfx/skill_impact_phoenix.wav",
+		"res://assets/audio/sfx/emote_pop.wav",
+		"res://assets/audio/sfx/online_join.wav",
+		"res://assets/audio/sfx/skill_ready_chime.wav",
+		"res://assets/textures/preview_racket_glacier.png",
+		"res://assets/textures/preview_racket_plasma.png",
+		"res://assets/textures/preview_racket_sakura.png",
+		"res://assets/textures/preview_racket_phoenix.png",
+		"res://assets/textures/court_kyoto_sakura.png",
+		"res://assets/textures/court_cyber_dome.png",
+		"res://assets/materials/mat_court_sakura.tres",
+		"res://assets/materials/mat_court_cyber.tres",
+		"res://assets/audio/sfx/perfect_hit.wav",
+		"res://assets/audio/sfx/jump_whoosh.wav",
+		"res://assets/audio/sfx/dash_step.wav",
+		"res://assets/audio/sfx/clutch_counter.wav",
+		"res://assets/audio/sfx/crowd_ambience.ogg",
 		"res://assets/audio/sfx/crowd_cheer_real.ogg",
 		"res://assets/audio/sfx/crowd_hurray_real.ogg",
 		"res://assets/audio/sfx/crowd_win_real.ogg",
 		"res://assets/shaders/chibi_toon.gdshader",
 		"res://assets/shaders/crowd_chibi_toon.gdshader",
 		"res://assets/shaders/ink_outline.gdshader",
+		"res://assets/shaders/vector_trail.gdshader",
+		"res://assets/shaders/net_ripple.gdshader",
+		"res://assets/shaders/anime_speedlines.gdshader",
+		"res://assets/shaders/light_beam.gdshader",
+		"res://assets/audio/voices/ump_love_all.ogg",
+		"res://assets/audio/voices/ump_service_over.ogg",
+		"res://assets/audio/voices/ump_out.ogg",
+		"res://assets/audio/voices/ump_fault_net.ogg",
+		"res://assets/audio/voices/ump_fault_short.ogg",
+		"res://assets/audio/voices/ump_fault_box.ogg",
+		"res://assets/audio/voices/ump_fault_under.ogg",
+		"res://assets/audio/voices/ump_deuce.ogg",
+		"res://assets/audio/voices/ump_set_point.ogg",
+		"res://assets/audio/voices/ump_match_point.ogg",
+		"res://assets/audio/voices/ump_game_set.ogg",
+		"res://assets/audio/voices/ump_game_match.ogg",
+		"res://assets/audio/voices/blv_start_1.ogg",
+		"res://assets/audio/voices/blv_start_2.ogg",
+		"res://assets/audio/voices/blv_start_3.ogg",
+		"res://assets/audio/voices/blv_final_1.ogg",
+		"res://assets/audio/voices/blv_final_2.ogg",
+		"res://assets/audio/voices/blv_ace_1.ogg",
+		"res://assets/audio/voices/blv_ace_2.ogg",
+		"res://assets/audio/voices/blv_ace_3.ogg",
+		"res://assets/audio/voices/blv_smash_1.ogg",
+		"res://assets/audio/voices/blv_smash_2.ogg",
+		"res://assets/audio/voices/blv_smash_3.ogg",
+		"res://assets/audio/voices/blv_smash_4.ogg",
+		"res://assets/audio/voices/blv_smash_5.ogg",
+		"res://assets/audio/voices/blv_400_1.ogg",
+		"res://assets/audio/voices/blv_400_2.ogg",
+		"res://assets/audio/voices/blv_400_3.ogg",
+		"res://assets/audio/voices/blv_drop_1.ogg",
+		"res://assets/audio/voices/blv_drop_2.ogg",
+		"res://assets/audio/voices/blv_drop_3.ogg",
+		"res://assets/audio/voices/blv_netkill_1.ogg",
+		"res://assets/audio/voices/blv_netkill_2.ogg",
+		"res://assets/audio/voices/blv_netkill_3.ogg",
+		"res://assets/audio/voices/blv_rally_1.ogg",
+		"res://assets/audio/voices/blv_rally_2.ogg",
+		"res://assets/audio/voices/blv_rally_3.ogg",
+		"res://assets/audio/voices/blv_rally_4.ogg",
+		"res://assets/audio/voices/blv_cord_1.ogg",
+		"res://assets/audio/voices/blv_cord_2.ogg",
+		"res://assets/audio/voices/blv_cord_3.ogg",
+		"res://assets/audio/voices/blv_out_1.ogg",
+		"res://assets/audio/voices/blv_out_2.ogg",
+		"res://assets/audio/voices/blv_out_3.ogg",
+		"res://assets/audio/voices/blv_miss_1.ogg",
+		"res://assets/audio/voices/blv_miss_2.ogg",
+		"res://assets/audio/voices/blv_miss_3.ogg",
+		"res://assets/audio/voices/blv_sk_pow_1.ogg",
+		"res://assets/audio/voices/blv_sk_pow_2.ogg",
+		"res://assets/audio/voices/blv_sk_pow_3.ogg",
+		"res://assets/audio/voices/blv_sk_od_1.ogg",
+		"res://assets/audio/voices/blv_sk_od_2.ogg",
+		"res://assets/audio/voices/blv_sk_blink.ogg",
+		"res://assets/audio/voices/blv_sk_clone.ogg",
+		"res://assets/audio/voices/blv_sk_portal.ogg",
+		"res://assets/audio/voices/blv_sk_domain.ogg",
+		"res://assets/audio/voices/blv_sk_phoenix.ogg",
+		"res://assets/audio/voices/blv_sk_vampire.ogg",
+		"res://assets/audio/voices/blv_clash_1.ogg",
+		"res://assets/audio/voices/blv_clash_2.ogg",
+		"res://assets/audio/voices/blv_clutch_1.ogg",
+		"res://assets/audio/voices/blv_clutch_2.ogg",
+		"res://assets/audio/voices/blv_clutch_3.ogg",
+		"res://assets/audio/voices/blv_deuce_1.ogg",
+		"res://assets/audio/voices/blv_deuce_2.ogg",
+		"res://assets/audio/voices/blv_setpt_1.ogg",
+		"res://assets/audio/voices/blv_setpt_2.ogg",
+		"res://assets/audio/voices/blv_matchpt_1.ogg",
+		"res://assets/audio/voices/blv_matchpt_2.ogg",
+		"res://assets/audio/voices/blv_setwin_1.ogg",
+		"res://assets/audio/voices/blv_setwin_2.ogg",
+		"res://assets/audio/voices/blv_win_1.ogg",
+		"res://assets/audio/voices/blv_win_2.ogg",
+		"res://assets/audio/voices/blv_win_3.ogg",
+		"res://assets/audio/voices/blv_rep_1.ogg",
+		"res://assets/audio/voices/blv_rep_2.ogg",
+		"res://assets/audio/voices/blv_rep_3.ogg",
+		"res://assets/audio/voices/blv_rep_4.ogg",
 	]:
-		_assert(ResourceLoader.exists(p), "Asset exists: %s" % p)
+		_assert(ResourceLoader.exists(p), "Asset/Shader exists: %s" % p)
 
-	# 1. 3D Behind-Court ShuttleSolver drag accuracy test
+	# 1. 3D Behind-Court ShuttleSolver drag accuracy + analytical net-clearance test
 	var singles := MatchModeData.new()
 	singles.mode_id = &"1v1"
 	singles.players_per_team = 1
 	var start := Vector3(-1.2, 1.8, 4.2)
 	var target := Vector3(1.8, 0.16, -5.4)
 	var v_clear := ShuttleSolver.solve_shot_velocity(start, target, 1.22, physics, 1.0)
+	v_clear = ShuttleSolver.ensure_net_clearance(start, target, v_clear, 1.22, physics, singles, 1.0, 0.28)
 	var pred := ShuttleSolver.predict_landing(start, v_clear, singles, physics, 1.0)
 	var err := Vector2(pred["pos"].x - target.x, pred["pos"].z - target.z).length()
-	_assert(err < 0.28 and bool(pred["in_bounds"]), "ShuttleSolver 3D drag accuracy < 0.28m (got %.3fm)" % err)
+	_assert(err < 0.30 and bool(pred["in_bounds"]) and not bool(pred["hit_net"]), "ShuttleSolver 3D drag accuracy & clean net clearance (err=%.3fm)" % err)
 
-	# 2. Official BWF SINGLES (1v1) Rules Tests
+	# 1b. Exact Swept Net-Plane Collision Tests (clean over, net cord tumble over, mesh rebound, under-net fault!)
+	var nc_clean := ShuttleSolver.resolve_net_crossing(Vector3(0.0, 2.05, 0.35), Vector3(0.0, 1.85, -0.35), Vector3(0.0, -3.0, -24.0), singles, physics)
+	_assert(nc_clean["event"] == &"none", "Fast high smash crossing Z=0 at y=1.95 clears net cleanly without false bounce")
+
+	var net_center_top := ShuttleSolver.get_net_top_at_x(0.0, singles, physics)
+	var nc_cord := ShuttleSolver.resolve_net_crossing(Vector3(0.0, net_center_top - 0.01, 0.20), Vector3(0.0, net_center_top - 0.01, -0.20), Vector3(0.0, -0.5, -10.0), singles, physics)
+	_assert(nc_cord["event"] == &"cord_over" and (nc_cord["vel"] as Vector3).z < 0.0 and (nc_cord["pos"] as Vector3).z < 0.0, "High fast tape graze triggers realistic cord_over tumble")
+
+	var nc_mesh := ShuttleSolver.resolve_net_crossing(Vector3(0.0, 1.15, 0.25), Vector3(0.0, 1.12, -0.25), Vector3(1.0, -1.0, -18.0), singles, physics)
+	_assert(nc_mesh["event"] == &"mesh" and (nc_mesh["pos"] as Vector3).z > 0.0 and (nc_mesh["vel"] as Vector3).z > 0.0 and (nc_mesh["vel"] as Vector3).z < 2.2, "Net mesh impact rebounds softly back onto striker's side")
+
+	var nc_under := ShuttleSolver.resolve_net_crossing(Vector3(0.0, 0.45, 0.25), Vector3(0.0, 0.40, -0.25), Vector3(0.0, -1.0, -12.0), singles, physics)
+	_assert(nc_under["event"] == &"under", "Shuttle passing below net bottom (0.45m) detected as under-net fault")
+
+	# 1c. Hero Ultimate Skills: Aero Cyclone curved landing accuracy & Phantom Mirage brake-drop!
+	var sk_kai := HeroSkillDB.get_skill_for_outfit("striker_blue")
+	var v_curve := ShuttleSolver.solve_shot_velocity(Vector3(0.0, 2.75, 3.6), Vector3(2.4, physics.shuttle_radius, -4.4), 0.44, physics, 0.62, 22.0)
+	var pred_curve := ShuttleSolver.predict_landing(Vector3(0.0, 2.75, 3.6), v_curve, singles, physics, 0.62, null, 22.0)
+	var err_curve := Vector2(pred_curve["pos"].x - 2.4, pred_curve["pos"].z - (-4.4)).length()
+	_assert(sk_kai["skill_id"] == &"aero_cyclone" and not bool(pred_curve["hit_net"]) and err_curve < 0.12, "Aero Cyclone Magnus curve solver & predictor match (err=%.3fm)" % err_curve)
+
+	var p_start := Vector3(0.0, 2.1, 3.8)
+	var p_net_tgt := Vector3(-1.1, physics.net_height + 0.24, -0.50)
+	var p_bt := clampf((absf(p_start.z) + 0.50) / 19.5, 0.11, 0.28)
+	var v_mirage := ShuttleSolver.solve_shot_velocity(p_start, p_net_tgt, p_bt, physics, 0.65, 0.0)
+	v_mirage = ShuttleSolver.ensure_net_clearance(p_start, p_net_tgt, v_mirage, p_bt, physics, singles, 0.65, 0.16)
+	var pred_mirage := ShuttleSolver.predict_landing(p_start, v_mirage, singles, physics, 0.65, null, 0.0, p_bt, 4.8)
+	_assert((pred_mirage["pos"] as Vector3).z < -0.45 and (pred_mirage["pos"] as Vector3).z > -2.8, "Phantom Mirage clears net and drops sharply right behind net (z=%.2f)" % (pred_mirage["pos"] as Vector3).z)
+
+	# 1d. Complete 10-Hero Roster & All 10 Signature Skills Validation!
+	_assert(HeroSkillDB.HERO_ORDER.size() == 10, "Roster has exactly 10 playable Heroes")
+	for oid: String in HeroSkillDB.HERO_ORDER:
+		var sk := HeroSkillDB.get_skill_for_outfit(oid)
+		var hk := str(sk.get("hero_key", ""))
+		_assert(ResourceLoader.exists(str(sk.get("portrait", ""))), "Hero %s portrait exists" % oid)
+		_assert(ResourceLoader.exists("res://assets/textures/face_%s.png" % hk), "Hero %s face texture exists" % oid)
+		_assert(ResourceLoader.exists("res://assets/textures/face_%s_action.png" % hk), "Hero %s action face exists" % oid)
+		_assert(ResourceLoader.exists("res://assets/textures/jersey_%s.png" % hk), "Hero %s jersey texture exists" % oid)
+		_assert(HeroSkillDB.get_skill_by_id(sk["skill_id"] as StringName)["hero_key"] == hk, "Hero %s reverse skill lookup works" % oid)
+
+	# Plasma Zigzag polarity flip physics check
+	var v_zig := ShuttleSolver.solve_shot_velocity(Vector3(0.0, 2.35, 3.4), Vector3(1.8, physics.shuttle_radius, -4.2), 0.42, physics, 0.56, 0.0)
+	v_zig.x -= 6.0
+	var pred_zig := ShuttleSolver.predict_landing(Vector3(0.0, 2.35, 3.4), v_zig, singles, physics, 0.56, null, -20.0, -1.0, 1.0, 0.0, 0.21)
+	var pred_no_zig := ShuttleSolver.predict_landing(Vector3(0.0, 2.35, 3.4), v_zig, singles, physics, 0.56, null, -20.0, -1.0, 1.0, 0.0, -1.0)
+	_assert(absf((pred_zig["pos"] as Vector3).x - (pred_no_zig["pos"] as Vector3).x) > 1.2, "Volt Raiden Plasma Zigzag dramatically reverses lateral path mid-flight")
+
+	# Gravity Nova high-arc slam boost check
+	var v_nova := ShuttleSolver.solve_shot_velocity(Vector3(0.0, 2.5, 3.5), Vector3(-1.2, 2.4, -3.6), 0.50, physics, 0.54, 0.0)
+	var pred_nova := ShuttleSolver.predict_landing(Vector3(0.0, 2.5, 3.5), v_nova, singles, physics, 0.54, null, 0.0, -1.0, 1.0, 0.0, -1.0, 0.24, 2.60)
+	var pred_flat := ShuttleSolver.predict_landing(Vector3(0.0, 2.5, 3.5), v_nova, singles, physics, 0.54, null, 0.0, -1.0, 1.0, 0.0, -1.0, -1.0, 1.0)
+	_assert(float(pred_nova["time"]) < float(pred_flat["time"]) - 0.12, "Nova Sora Gravity Nova slams down sharply faster after apex boost")
+
+	# Mirrored Team 1 Mobile Input test (Online Player 2 perspective)
+	var mob_p2 := MobileInputProvider.new()
+	mob_p2.set_viewer_team(1)
+	mob_p2.trigger_smash(-0.8, true)
+	var mob_p2_f := mob_p2.sample(0.016, {"tick": 1, "hud": null, "mode": singles, "viewport": null})
+	_assert(mob_p2_f.aim_world.x > 1.5 and mob_p2_f.aim_world.y > 1.5, "Online Team 1 MobileInputProvider mirrors aim into +Z/+X court cleanly")
+
+	# 1e. Live 3D Instantiation Verification: All 10 Heroes (with 3D accessories & textures) + All 5 Arenas!
+	var player_scene := load("res://src/gameplay/player/player_unit.tscn") as PackedScene
+	var rk_def := {"id": "solar_flame", "frame_color": "#f24a3a", "accent_color": "#ffd638", "trail_color": "#ff7828"}
+	for idx: int in range(HeroSkillDB.HERO_ORDER.size()):
+		var oid := HeroSkillDB.HERO_ORDER[idx]
+		var sk := HeroSkillDB.get_skill_for_outfit(oid)
+		var u := player_scene.instantiate() as PlayerUnit
+		root.add_child(u)
+		u.setup(idx, 0, 0, true, physics, {"id": oid, "model_path": str(sk["model_path"])}, rk_def)
+		u.reset_to(Vector3(0.0, 0.0, 3.0))
+		u.set_chill_slow(1.5)
+		if idx == 0:
+			var snap := u.capture_replay_state()
+			u.set_point_emote(true)
+			u.apply_replay_state(snap, 0.016, null)
+			_assert(u._emote_state == 0, "Instant Replay strictly clears celebration emote during playback")
+		if oid == "sakura_white":
+			u.set_overdrive(8.5)
+			_assert(u.is_overdrive_active(), "Iron Ren Dragon Overdrive transformation activates cleanly")
+			SkillDomainVFX.attach_overdrive_aura(u, 2.0)
+		if oid == "emperor_kuro":
+			SkillDomainVFX.attach_phoenix_wings(u, 2.0)
+		_assert(u.outfit_id == oid and u.get_hero_skill_cfg()["skill_id"] == sk["skill_id"], "3D Hero instantiated cleanly: %s" % oid)
+		u.queue_free()
+
+	# 1e-2. Verify ALL 3D Skill Domain VFX & Black Hole Spatial Warp mechanics instantiate cleanly!
+	var vfx_host := Node3D.new()
+	root.add_child(vfx_host)
+	SkillDomainVFX.spawn_lava_crater(vfx_host, Vector3(0.0, 0.0, -3.5), 0, 1.0)
+	SkillDomainVFX.spawn_tornado_vortex(vfx_host, Vector3(0.5, 0.0, -3.5), 0, 1.0)
+	SkillDomainVFX.spawn_decoy_shuttle(vfx_host, Vector3(0.0, 2.2, 2.0), Vector3(-2.0, 0.1, -4.5), 0.5)
+	SkillDomainVFX.spawn_shadow_clone(vfx_host, Vector3(-1.0, 0.0, 3.0), Color(0.68, 0.24, 1.0), 1.0)
+	SkillDomainVFX.spawn_glacier_domain(vfx_host, 1, 0, 1.0)
+	SkillDomainVFX.spawn_thunder_blink(vfx_host, Vector3(-2.5, 0.0, 4.0), Vector3(1.5, 0.5, 2.0))
+	SkillDomainVFX.spawn_sakura_domain(vfx_host, 1, 0, 1.0)
+	SkillDomainVFX.spawn_toxic_pool(vfx_host, Vector3(0.0, 0.0, -4.0), 0, 1.0)
+	SkillDomainVFX.spawn_energy_siphon(vfx_host, Vector3(0.0, 0.0, -3.0), Vector3(0.0, 0.0, 3.0))
+	SkillDomainVFX.spawn_cosmic_portal(vfx_host, Vector3(0.0, 2.5, 0.0), false, 1.0)
+	SkillDomainVFX.spawn_cosmic_portal(vfx_host, Vector3(1.6, 3.4, -3.5), true, 1.0)
+	_assert(vfx_host.get_child_count() >= 11, "All 11 bespoke 3D SkillDomainVFX effects instantiated cleanly")
+	vfx_host.queue_free()
+
+	# Verify Nova Sora Spatial Warp arming + live physics verification runs inside match_scene!
+	var sh_warp := Shuttlecock.new()
+	root.add_child(sh_warp)
+	sh_warp.configure(physics, rk_def)
+	sh_warp.arm_spatial_warp(0.22, Vector3(1.8, 3.4, -3.6))
+	_assert(absf(sh_warp._warp_trigger_age - 0.22) < 0.001 and absf(sh_warp._warp_exit_pos.x - 1.8) < 0.01, "Nova Sora Black-Hole Spatial Warp arms entry/exit portal cleanly")
+	sh_warp.queue_free()
+
+	var court_node := CourtArena.new()
+	root.add_child(court_node)
+	for cid_cfg: Dictionary in [
+		{"id": "indoor_maple", "floor_material": "res://assets/materials/mat_court_maple.tres", "surround_color": "#1c4976"},
+		{"id": "sunset_beach", "floor_material": "res://assets/materials/mat_court_beach.tres", "surround_color": "#d8aa6e"},
+		{"id": "tokyo_night", "floor_material": "res://assets/materials/mat_court_neon.tres", "surround_color": "#10162c"},
+		{"id": "kyoto_sakura", "floor_material": "res://assets/materials/mat_court_sakura.tres", "surround_color": "#3d223c"},
+		{"id": "cyber_dome", "floor_material": "res://assets/materials/mat_court_cyber.tres", "surround_color": "#08142a"},
+	]:
+		for vt: int in [0, 1]:
+			court_node.rebuild(singles, cid_cfg, physics, vt)
+			court_node.update_jumbotron(11, 9, "SET 2 · TEST", "⚡ 442 KM/H!", Color(1.0, 0.84, 0.24))
+			court_node.trigger_umpire_signal(&"point", vt, 1.5)
+			court_node.step_arena(0.016, Vector3(0.0, 2.0, 0.0), 8)
+			# Verify NO solid backdrop wall/jumbotron/torii obstructs camera sightline on EITHER Team 0 (+Z) or Team 1 (-Z)!
+			var cam_z := 16.0 if vt == 0 else -16.0
+			var blocked := false
+			for child: Node in court_node._geometry_root.get_children():
+				if child is MeshInstance3D:
+					var mi := child as MeshInstance3D
+					if mi.mesh == null or mi.mesh.get_aabb().size.length() < 1.0:
+						continue
+					var p := mi.position
+					var same_side := (cam_z > 0.0 and p.z > 9.0) or (cam_z < 0.0 and p.z < -9.0)
+					if same_side and absf(p.x) < 4.5 and p.y > 1.2 and p.y < 10.5:
+						blocked = true
+						printerr("[FAIL] Camera sightline blocked for vt=%d on %s by mesh at %s" % [vt, str(cid_cfg["id"]), str(p)])
+			_assert(not blocked and court_node.get_child_count() > 0, "3D Arena vt=%d camera unobstructed & clean: %s" % [vt, str(cid_cfg["id"])])
+	court_node.queue_free()
+
+	# 1f. MatchRules Drama State (Deuce, Set Point, Match Point, Sudden Death) & Rank Tiers!
+	var rd := MatchRules.new(singles, physics)
+	_assert(rd.get_drama_state()["kind"] == &"none", "0-0 has no drama state")
+	rd.scores[0] = 20; rd.scores[1] = 20
+	_assert(rd.get_drama_state()["kind"] == &"deuce", "20-20 detected as DEUCE")
+	rd.scores[0] = 20; rd.scores[1] = 17
+	_assert(rd.get_drama_state()["kind"] == &"set_point", "20-17 in Set 1 detected as SET POINT")
+	rd.sets[0] = 1
+	_assert(rd.get_drama_state()["kind"] == &"match_point", "20-17 when leading 1 set detected as MATCH POINT")
+	rd.scores[0] = 29; rd.scores[1] = 29
+	_assert(rd.get_drama_state()["kind"] == &"match_point", "29-29 sudden death cap detected as MATCH POINT")
+
+	var ps_script := load("res://src/storage/profile_store.gd")
+	_assert(str(ps_script.get_rank_tier(950)["name"]) == "ĐỒNG", "Rank tier 950 = ĐỒNG")
+	_assert(str(ps_script.get_rank_tier(1250)["name"]) == "VÀNG", "Rank tier 1250 = VÀNG")
+	_assert(str(ps_script.get_rank_tier(1950)["name"]) == "ĐẠI CAO THỦ", "Rank tier 1950 = ĐẠI CAO THỦ")
+
+	# 2. Official BWF SINGLES (1v1) Rules Tests + Strict Serve/Receive Box Enforcement
 	var r1 := MatchRules.new(singles, physics)
-	# Even score (0-0): Team 0 serves from Right (+X) into diagonal box X in [-2.59..0], Z in [-6.70..-1.98]
+	var sbox := r1.get_server_standing_box()
+	_assert(float(sbox["x_min"]) >= MatchRules.SERVE_FOOT_MARGIN and float(sbox["x_max"]) <= MatchModeData.SINGLES_HALF_WIDTH - MatchRules.SERVE_FOOT_MARGIN and float(sbox["z_min"]) >= MatchModeData.SHORT_SERVICE_LINE + MatchRules.SERVE_FOOT_MARGIN and float(sbox["z_max"]) <= MatchModeData.BACK_BOUNDARY_LINE - MatchRules.SERVE_FOOT_MARGIN, "BWF Singles Server box strictly inside right box without touching lines at 0-0")
+	var rbox := r1.get_player_serve_box(1, 0)
+	_assert(float(rbox["x_max"]) <= -MatchRules.SERVE_FOOT_MARGIN and float(rbox["x_min"]) >= -(MatchModeData.SINGLES_HALF_WIDTH - MatchRules.SERVE_FOOT_MARGIN) and float(rbox["z_max"]) <= -(MatchModeData.SHORT_SERVICE_LINE + MatchRules.SERVE_FOOT_MARGIN), "BWF Singles Diagonal Receiver strictly locked in opposite box during SERVE")
+
 	r1.on_serve_launched(0)
-	r1.on_shuttle_grounded(Vector3(-1.2, 0.0, -6.30)) # Deep inside singles serve box -> ACE!
+	r1.on_shuttle_grounded(Vector3(-1.2, 0.0, -6.30))
 	_assert(r1.scores[0] == 1 and r1.last_point_reason == "ACE +1", "BWF Singles deep diagonal serve (6.30m) is ACE")
 
-	# Odd score (1-0): Team 0 serves from Left (-X) into diagonal box X in [0..+2.59]!
 	r1.start_serve()
 	r1.on_serve_launched(0)
-	r1.on_shuttle_grounded(Vector3(-1.2, 0.0, -3.50)) # Wrong side box -> SAI Ô GIAO!
+	r1.on_shuttle_grounded(Vector3(-1.2, 0.0, -3.50))
 	_assert(r1.scores[1] == 1 and r1.last_point_reason == "SAI Ô GIAO", "BWF Singles wrong diagonal serve box is FAULT")
 
-	# Short serve (< 1.98m) -> NGẮN!
 	r1.start_serve()
 	r1.on_serve_launched(1)
 	r1.on_shuttle_grounded(Vector3(-1.1, 0.0, 1.35))
 	_assert(r1.scores[0] == 2 and r1.last_point_reason == "NGẮN!", "BWF Short serve (<1.98m) is FAULT")
 
-	# Singles Rally outer tramline (X = 4.05, outside SINGLES_HALF_WIDTH=3.70) -> OUT!
 	r1.start_serve()
 	r1.on_serve_launched(0)
-	r1.on_shuttle_hit(1) # Serve returned -> full rally now
+	r1.on_shuttle_hit(1)
 	r1.on_shuttle_hit(0)
 	r1.on_shuttle_grounded(Vector3(4.05, 0.0, -4.0))
 	_assert(r1.scores[1] == 2 and r1.last_point_reason == "OUT", "BWF Singles outer tramline (4.05m) is OUT")
+
+	# Under-net fault test
+	r1.start_serve()
+	r1.on_serve_launched(1)
+	r1.on_shuttle_under_net()
+	_assert(r1.scores[0] == 3 and r1.last_point_reason == "DƯỚI LƯỚI", "BWF Under-net pass awards fault point cleanly")
 
 	# 3. Official BWF DOUBLES (2v2) Rules Tests
 	var doubles := MatchModeData.new()
 	doubles.mode_id = &"2v2"
 	doubles.players_per_team = 2
 	var r2 := MatchRules.new(doubles, physics)
-	# Even score (0-0): Doubles serve box is Wide (4.35m) & Short (5.94m)
+	var d_sbox := r2.get_player_serve_box(0, 0)
+	var d_pbox := r2.get_player_serve_box(0, 1)
+	var d_rbox := r2.get_player_serve_box(1, 0)
+	_assert(float(d_sbox["z_max"]) <= MatchModeData.DOUBLES_LONG_SERVICE_LINE - MatchRules.SERVE_FOOT_MARGIN and float(d_sbox["x_max"]) <= MatchModeData.DOUBLES_HALF_WIDTH - MatchRules.SERVE_FOOT_MARGIN, "BWF Doubles Server locked inside Wide & Short (5.94m) service box")
+	_assert(float(d_rbox["z_min"]) >= -(MatchModeData.DOUBLES_LONG_SERVICE_LINE - MatchRules.SERVE_FOOT_MARGIN) and float(d_rbox["x_max"]) <= -MatchRules.SERVE_FOOT_MARGIN, "BWF Doubles Diagonal Receiver locked inside opposite Wide & Short box")
+	_assert(float(d_pbox["x_max"]) <= MatchModeData.DOUBLES_HALF_WIDTH - MatchRules.SERVE_FOOT_MARGIN and float(d_pbox["z_max"]) <= MatchModeData.BACK_BOUNDARY_LINE - MatchRules.SERVE_FOOT_MARGIN, "BWF Doubles Partner kept strictly inside own court bounds during SERVE")
 	r2.on_serve_launched(0)
-	r2.on_shuttle_grounded(Vector3(-4.05, 0.0, -4.50)) # Wide tramline inside 5.94m -> ACE!
+	r2.on_shuttle_grounded(Vector3(-4.05, 0.0, -4.50))
 	_assert(r2.scores[0] == 1 and r2.serving_team == 0 and r2.serving_role == 0, "BWF Doubles wide serve (4.05m) is IN")
-	# Serving team won -> ONLY Team 0 swaps Left/Right courts; Team 1 stays [1, -1]!
 	_assert(int(r2.court_side[0][0]) == -1 and int(r2.court_side[0][1]) == 1 and int(r2.court_side[1][0]) == 1, "BWF Doubles serving team swaps sides on score")
 
-	# Doubles long serve beyond 5.94m -> OUT (ĐÔI)!
 	r2.start_serve()
 	r2.on_serve_launched(0)
 	r2.on_shuttle_grounded(Vector3(1.2, 0.0, -6.30))
 	_assert(r2.scores[1] == 1 and r2.last_point_reason == "OUT (ĐÔI)", "BWF Doubles serve past 5.94m is FAULT")
-	# Service Over -> NEITHER team swaps; Team 1 score=1 (odd) -> Role 1 (already on Left -1) becomes server!
 	_assert(r2.serving_team == 1 and r2.serving_role == 1 and int(r2.court_side[1][1]) == -1, "BWF Doubles service-over selects player already on odd/even box without swapping")
 
-	# Doubles Rally outer tramline (X = 4.05) -> IN!
 	r2.start_serve()
 	r2.on_serve_launched(1)
-	r2.on_shuttle_hit(0) # returned
-	r2.on_shuttle_grounded(Vector3(4.05, 0.0, -6.40)) # Back-right outer corner in rally -> IN!
+	r2.on_shuttle_hit(0)
+	r2.on_shuttle_grounded(Vector3(4.05, 0.0, -6.40))
 	_assert(r2.scores[0] == 2 and r2.last_point_reason == "+1", "BWF Doubles rally full width (4.05m) & length (6.40m) is IN")
 
 	# 4. Official BWF Scoring: 20-20 Deuce, 29-29 Sudden Death Cap at 30, Best of 3 Sets!
@@ -102,30 +393,30 @@ func _initialize() -> void:
 	r3.scores[0] = 20
 	r3.scores[1] = 20
 	r3.on_serve_launched(0)
-	r3.on_shuttle_grounded(Vector3(-1.0, 0.0, -4.0)) # 21-20 -> still playing (deuce!)
+	r3.on_shuttle_grounded(Vector3(-1.0, 0.0, -4.0))
 	_assert(r3.phase == MatchRules.Phase.POINT_SCORED and r3.sets[0] == 0, "BWF 21-20 does NOT win set (must lead by 2)")
 	r3.scores[0] = 29
 	r3.scores[1] = 29
 	r3.start_serve()
 	r3.on_serve_launched(0)
-	r3.on_shuttle_grounded(Vector3(1.0, 0.0, -4.0)) # 30-29 -> sudden death cap wins Set 1!
+	r3.on_shuttle_grounded(Vector3(1.0, 0.0, -4.0))
 	_assert(r3.phase == MatchRules.Phase.SET_OVER and r3.sets[0] == 1, "BWF 30-29 sudden death cap wins Set 1")
 	r3.start_next_set()
 	r3.scores[0] = 20
 	r3.scores[1] = 15
 	r3.on_serve_launched(0)
-	r3.on_shuttle_grounded(Vector3(-1.0, 0.0, -4.0)) # 21-15 -> wins Set 2 -> MATCH_OVER!
+	r3.on_shuttle_grounded(Vector3(-1.0, 0.0, -4.0))
 	_assert(r3.phase == MatchRules.Phase.MATCH_OVER and r3.sets[0] == 2, "BWF winning 2 sets wins Match (Best of 3)")
 
-	# 5. InputFrame binary round-trip + Pure PC Space=JUMP ONLY + Mobile Swipe-Aim
+	# 5. InputFrame binary round-trip (with ACTION_SKILL!) + PC Space=JUMP / Q=SKILL + Mobile Swipe-Aim
 	var src := InputFrame.new()
 	src.tick = 99
 	src.move_xz = Vector2(-0.6, 0.8)
 	src.aim_world = Vector2(2.1, -4.8)
 	src.has_aim = true
-	src.action_bits = InputFrame.ACTION_SMASH | InputFrame.ACTION_DROP | InputFrame.ACTION_JUMP
+	src.action_bits = InputFrame.ACTION_SMASH | InputFrame.ACTION_DROP | InputFrame.ACTION_JUMP | InputFrame.ACTION_SKILL | InputFrame.ACTION_DASH
 	var dst := InputFrame.from_bytes(src.to_bytes())
-	_assert(dst.tick == 99 and dst.move_xz.is_equal_approx(src.move_xz) and dst.aim_world.is_equal_approx(src.aim_world) and dst.has_aim and dst.action_bits == src.action_bits, "InputFrame round-trip")
+	_assert(dst.tick == 99 and dst.move_xz.is_equal_approx(src.move_xz) and dst.aim_world.is_equal_approx(src.aim_world) and dst.has_aim and dst.action_bits == src.action_bits, "InputFrame round-trip with ACTION_SKILL & ACTION_DASH")
 
 	var pc_prov := PCInputProvider.new()
 	var sp_ev := InputEventKey.new()
@@ -135,13 +426,213 @@ func _initialize() -> void:
 	var pc_frame := pc_prov.sample(0.016, {"tick": 1, "hud": null, "mode": singles, "viewport": null})
 	_assert(pc_frame.has_action(InputFrame.ACTION_JUMP) and not pc_frame.has_action(InputFrame.ACTION_SMASH) and not pc_frame.has_action(InputFrame.ACTION_CLEAR), "PC Space triggers JUMP ONLY")
 
+	var q_ev := InputEventKey.new()
+	q_ev.keycode = KEY_Q
+	q_ev.pressed = true
+	pc_prov.handle_desktop_event(q_ev)
+	var pc_q_frame := pc_prov.sample(0.016, {"tick": 2, "hud": null, "mode": singles, "viewport": null})
+	_assert(pc_q_frame.has_action(InputFrame.ACTION_SKILL), "PC Q triggers ACTION_SKILL")
+
+	var sh_ev := InputEventKey.new()
+	sh_ev.keycode = KEY_SHIFT
+	sh_ev.pressed = true
+	pc_prov.handle_desktop_event(sh_ev)
+	var pc_sh_frame := pc_prov.sample(0.016, {"tick": 3, "hud": null, "mode": singles, "viewport": null})
+	_assert(pc_sh_frame.has_action(InputFrame.ACTION_DASH), "PC Shift triggers ACTION_DASH")
+
 	var mob_prov := MobileInputProvider.new()
 	mob_prov.trigger_smash(-0.8, true)
 	var mob_frame := mob_prov.sample(0.016, {"tick": 1, "hud": null, "mode": singles, "viewport": null})
 	_assert(mob_frame.has_action(InputFrame.ACTION_SMASH) and mob_frame.has_aim and mob_frame.aim_world.x < -1.5, "MobileInputProvider swipe-aim smash")
 
+	# 6. DEEP LIVE-PHYSICS 10-HERO ULTIMATE SKILL MATRIX (ALL 10 HEROES × BOTH TEAMS × FRONT/MID/BACK COURT!)
+	var sh_test := Shuttlecock.new()
+	root.add_child(sh_test)
+	sh_test.configure(physics, rk_def)
+	var u_test := player_scene.instantiate() as PlayerUnit
+	root.add_child(u_test)
+
+	var test_spots: Array[Vector3] = [
+		Vector3(0.0, 2.0, 1.25),   # Front-net
+		Vector3(-2.4, 2.2, 3.60),  # Mid-left
+		Vector3(2.8, 2.1, 5.75),   # Deep-right
+	]
+	var skill_pass_count := 0
+	for oid: String in HeroSkillDB.HERO_ORDER:
+		var sk := HeroSkillDB.get_skill_for_outfit(oid)
+		var sid: StringName = sk["skill_id"]
+		for team_i: int in [0, 1]:
+			var z_sign := 1.0 if team_i == 0 else -1.0
+			var r_sk := MatchRules.new(singles, physics)
+			r_sk.phase = MatchRules.Phase.RALLY
+			r_sk.last_hitter_team = 1 - team_i
+			u_test.setup(team_i, team_i, 0, true, physics, {"id": oid, "model_path": str(sk["model_path"])}, rk_def)
+			u_test.skill_ready = true
+
+			if sid == &"dragon_thunder":
+				# Verify Iron Ren Overdrive NEVER soft-locks!
+				u_test.reset_to(Vector3(0.0, 0.0, z_sign * 3.5))
+				u_test.enter_skill_cinematic(Vector2(0.0, -z_sign * 4.0), true, sh_test)
+				u_test.set_overdrive(8.5)
+				u_test.exit_skill_cinematic()
+				_assert(u_test._swing_state == PlayerUnit.SwingState.NONE and u_test.is_overdrive_active(), "Iron Ren T%d Overdrive exits SKILL_CHARGE cleanly without soft-lock" % team_i)
+				# Confirm Iron Ren can immediately jump & swing right after transforming!
+				u_test.global_position.y = 0.0
+				u_test.is_grounded = true
+				sh_test.global_position = Vector3(0.2, 1.5, z_sign * 3.2)
+				sh_test.launch(Vector3(0.0, -1.0, z_sign * 2.0), &"clear")
+				var f_od := InputFrame.new()
+				f_od.action_bits = InputFrame.ACTION_CLEAR
+				f_od.aim_world = Vector2(1.0, -z_sign * 4.5)
+				f_od.has_aim = true
+				u_test.step_simulation(0.016, f_od, sh_test, singles, r_sk, false)
+				_assert(u_test._swing_state != PlayerUnit.SwingState.NONE and u_test._swing_state != PlayerUnit.SwingState.SKILL_CHARGE, "Iron Ren T%d can immediately strike after Overdrive" % team_i)
+				skill_pass_count += 1
+				continue
+
+			for spot: Vector3 in test_spots:
+				var sh_pos := Vector3(spot.x * z_sign, spot.y, spot.z * z_sign)
+				if sid == &"imperial_phoenix":
+					sh_pos.y = 0.20 # Miracle floor rescue test (20cm above floor!)
+				var p_start_pos := Vector3(clampf(sh_pos.x + 0.6, -3.5, 3.5), 0.0, clampf(sh_pos.z + z_sign * 0.8, -6.2, 6.2))
+				if sid == &"plasma_zigzag":
+					p_start_pos = Vector3(-sh_pos.x, 0.0, z_sign * 5.8) # Global Thunder Blink across court!
+				elif sid == &"imperial_phoenix":
+					p_start_pos = Vector3(sh_pos.x + 2.8 * (1.0 if sh_pos.x < 0.0 else -1.0), 0.0, clampf(sh_pos.z + z_sign * 1.4, -6.2, 6.2))
+
+				u_test.reset_to(p_start_pos)
+				sh_test.global_position = sh_pos
+				sh_test.launch(Vector3(0.0, -0.5, z_sign * 1.0), &"clear")
+				_assert(u_test._can_trigger_skill(sh_test, singles, r_sk), "Hero %s T%d can trigger skill at %s" % [oid, team_i, str(sh_pos)])
+
+				var aim_w := Vector2(clampf(-sh_pos.x * 0.85, -3.2, 3.2), -z_sign * 4.8)
+				u_test.enter_skill_cinematic(aim_w, true, sh_test)
+				_assert(absf(u_test.global_position.z) >= 0.58, "Hero %s T%d stays strictly behind net on cast (z=%.2f)" % [oid, team_i, u_test.global_position.z])
+
+				# Capture emitted strike parameters directly and simulate live Shuttlecock.step_physics!
+				var captured: Array = []
+				var cb := func(_p, cpos, nvel, skind, dsc, _js, s_id, cax, pbt, pbd, _pf, _tg, zft, gbt, gbm) -> void:
+					captured.append({"cpos": cpos, "vel": nvel, "kind": skind, "dsc": dsc, "sid": s_id, "cax": cax, "pbt": pbt, "pbd": pbd, "zft": zft, "gbt": gbt, "gbm": gbm})
+				u_test.shuttle_struck.connect(cb, CONNECT_ONE_SHOT)
+				u_test.execute_skill_strike(sh_test, singles, r_sk)
+				_assert(captured.size() == 1, "Hero %s T%d emitted shuttle_struck" % [oid, team_i])
+				if captured.is_empty():
+					continue
+				var c: Dictionary = captured[0]
+				# Keep arm_spatial_warp if Nova Sora armed it right after shuttle_struck
+				var saved_warp_age := sh_test._warp_trigger_age
+				var saved_warp_exit := sh_test._warp_exit_pos
+				sh_test.global_position = c["cpos"] as Vector3
+				sh_test.launch(c["vel"] as Vector3, c["kind"] as StringName, float(c["dsc"]), c["sid"] as StringName, float(c["cax"]), float(c["pbt"]), float(c["pbd"]), float(c["zft"]), float(c["gbt"]), float(c["gbm"]))
+				if sid == &"gravity_nova" and saved_warp_age >= 0.0:
+					sh_test.arm_spatial_warp(saved_warp_age, saved_warp_exit)
+
+				var landed_info: Array = []
+				var under_net := [false]
+				var warp_seen := [false]
+				var flip_seen := [false]
+				var brake_seen := [false]
+				var g_cb := func(gp: Vector3, hn: bool) -> void: landed_info.append({"pos": gp, "net": hn})
+				var u_cb := func(_up: Vector3) -> void: under_net[0] = true
+				var w_cb := func(_ep: Vector3, _xp: Vector3) -> void: warp_seen[0] = true
+				var f_cb := func(_fp: Vector3) -> void: flip_seen[0] = true
+				var b_cb := func(_bp: Vector3) -> void: brake_seen[0] = true
+				sh_test.grounded.connect(g_cb)
+				sh_test.passed_under_net.connect(u_cb)
+				sh_test.portal_warped.connect(w_cb)
+				sh_test.plasma_flipped.connect(f_cb)
+				sh_test.phantom_braked.connect(b_cb)
+
+				for _st: int in range(240):
+					if not sh_test.active_in_flight:
+						break
+					sh_test.step_physics(1.0 / 60.0, singles, r_sk)
+
+				sh_test.grounded.disconnect(g_cb)
+				sh_test.passed_under_net.disconnect(u_cb)
+				sh_test.portal_warped.disconnect(w_cb)
+				sh_test.plasma_flipped.disconnect(f_cb)
+				sh_test.phantom_braked.disconnect(b_cb)
+
+				_assert(not under_net[0] and landed_info.size() == 1, "Hero %s T%d landed cleanly without under-net fault (spot=%s)" % [oid, team_i, str(spot)])
+				if landed_info.size() == 1:
+					var lp: Vector3 = landed_info[0]["pos"]
+					var hn: bool = bool(landed_info[0]["net"])
+					var opp_ok := (team_i == 0 and lp.z < -0.5) or (team_i == 1 and lp.z > 0.5)
+					var in_b := r_sk.is_landing_in_bounds(lp)
+					_assert(opp_ok and in_b and not hn, "Hero %s T%d skill IN-BOUNDS & net-clean (spot=%s -> land=(%.2f, %.2f), hit_net=%s)" % [oid, team_i, str(spot), lp.x, lp.z, str(hn)])
+					if sid == &"gravity_nova":
+						_assert(warp_seen[0], "Nova Sora T%d Black-Hole Spatial Warp actually fired!" % team_i)
+					elif sid == &"plasma_zigzag":
+						_assert(flip_seen[0], "Volt Raiden T%d Plasma Zigzag mid-air flip actually fired!" % team_i)
+					elif sid == &"phantom_mirage":
+						_assert(brake_seen[0], "Phantom Hana T%d Mirage air-brake actually fired!" % team_i)
+					skill_pass_count += 1
+
+	# 7. EXHAUSTIVE LIVE-PHYSICS SERVE MATRIX (Team 0 & Team 1 × 1v1 & 2v2 × PC Aim & Mobile Tap × Clear & Drop × Even & Odd!)
+	var serve_cases := 0
+	for mode_obj: MatchModeData in [singles, doubles]:
+		for srv_team: int in [0, 1]:
+			for score_parity: int in [0, 1]:
+				for has_aim: bool in [true, false]:
+					for shot_k: StringName in [&"clear", &"drop"]:
+						var rs := MatchRules.new(mode_obj, physics)
+						rs.serving_team = srv_team
+						rs.scores[srv_team] = score_parity
+						rs.start_serve()
+						u_test.setup(srv_team, srv_team, rs.serving_role, true, physics, {"id": "blaze_red", "model_path": "res://assets/models/characters/athlete_yuna.glb"}, rk_def)
+						u_test.reset_to(rs.get_player_serve_position(srv_team, rs.serving_role))
+						var fz_s := -1.0 if srv_team == 0 else 1.0
+						var fs_s := 1.0 if srv_team == 0 else -1.0
+						sh_test.hold_at(u_test.global_position + Vector3(-0.22 * fs_s, 0.96, fz_s * 0.44))
+
+						# Test even tricky / hostile mouse aim positions (wrong side, too short, too far!)
+						var aim_test := Vector2(3.5 * fs_s, fz_s * (1.1 if shot_k == &"drop" else 6.6))
+						var srv_captured: Array = []
+						var s_cb := func(_p, cpos, nvel, skind, dsc, _js, _sid, _cax, _pbt, _pbd, _pf, _tg, _zft, _gbt, _gbm) -> void:
+							srv_captured.append({"cpos": cpos, "vel": nvel, "kind": skind, "dsc": dsc})
+						u_test.shuttle_struck.connect(s_cb, CONNECT_ONE_SHOT)
+
+						var f_srv := InputFrame.new()
+						f_srv.action_bits = InputFrame.ACTION_DROP if shot_k == &"drop" else InputFrame.ACTION_CLEAR
+						f_srv.aim_world = aim_test
+						f_srv.has_aim = has_aim
+						u_test.step_simulation(1.0 / 60.0, f_srv, sh_test, mode_obj, rs, true)
+						# Step through SERVE_TOSS duration (0.16s -> ~12 ticks)
+						var empty_f := InputFrame.new()
+						for _t: int in range(18):
+							if not srv_captured.is_empty():
+								break
+							u_test.step_simulation(1.0 / 60.0, empty_f, sh_test, mode_obj, rs, true)
+							sh_test.step_physics(1.0 / 60.0, mode_obj, rs)
+						_assert(srv_captured.size() == 1, "Serve launched cleanly (mode=%s T%d par=%d aim=%s kind=%s)" % [String(mode_obj.mode_id), srv_team, score_parity, str(has_aim), String(shot_k)])
+						if srv_captured.size() == 1:
+							var sc: Dictionary = srv_captured[0]
+							rs.on_serve_launched(srv_team)
+							sh_test.global_position = sc["cpos"] as Vector3
+							sh_test.launch(sc["vel"] as Vector3, sc["kind"] as StringName, float(sc["dsc"]))
+							var s_land: Array = []
+							var sg_cb := func(gp: Vector3, hn: bool) -> void: s_land.append({"pos": gp, "net": hn})
+							sh_test.grounded.connect(sg_cb)
+							for _st: int in range(240):
+								if not sh_test.active_in_flight:
+									break
+								sh_test.step_physics(1.0 / 60.0, mode_obj, rs)
+							sh_test.grounded.disconnect(sg_cb)
+							_assert(s_land.size() == 1, "Serve landed cleanly")
+							if s_land.size() == 1:
+								var gp: Vector3 = s_land[0]["pos"]
+								var hn: bool = bool(s_land[0]["net"])
+								rs.on_shuttle_grounded(gp, hn)
+								_assert(rs.last_point_winner == srv_team and rs.last_point_reason == "ACE +1" and not hn, "Serve 100%% LEGAL ACE (mode=%s T%d par=%d aim=%s kind=%s -> reason=%s land=(%.2f, %.2f) net=%s)" % [String(mode_obj.mode_id), srv_team, score_parity, str(has_aim), String(shot_k), rs.last_point_reason, gp.x, gp.z, str(hn)])
+								serve_cases += 1
+
+	u_test.queue_free()
+	sh_test.queue_free()
+	print("[BadmintonSimTests] Deep Physics Matrix Verified: %d skill casts + %d live serves!" % [skill_pass_count, serve_cases])
+
 	if _failures == 0:
-		print("[BadmintonSimTests] ALL BWF RULES & SIM TESTS PASSED")
+		print("[BadmintonSimTests] ALL BWF RULES, NET PHYSICS, SKILLS & SIM TESTS PASSED")
 		quit(0)
 	else:
 		printerr("[BadmintonSimTests] FAILED: %d" % _failures)

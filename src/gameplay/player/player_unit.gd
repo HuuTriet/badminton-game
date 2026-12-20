@@ -1,12 +1,16 @@
 class_name PlayerUnit
 extends Node3D
 
-signal shuttle_struck(player: PlayerUnit, contact_pos: Vector3, new_velocity: Vector3, shot_kind: StringName, drag_scale: float, is_jump_smash: bool)
+signal shuttle_struck(player: PlayerUnit, contact_pos: Vector3, new_velocity: Vector3, shot_kind: StringName, drag_scale: float, is_jump_smash: bool, skill_id: StringName, curve_accel_x: float, phantom_brake_time: float, phantom_brake_drag: float, is_perfect: bool, shot_tag: String, zigzag_flip_time: float, gravity_boost_time: float, gravity_boost_mult: float)
+signal skill_triggered(player: PlayerUnit, skill_cfg: Dictionary, aim_world: Vector2, has_aim: bool)
 signal slowmo_requested(scale: float, real_duration: float, zoom_punch: float)
 signal jump_smash_launched(player: PlayerUnit, ground_pos: Vector3)
 signal jumped(player: PlayerUnit, ground_pos: Vector3, smash_window: bool)
-signal landed(player: PlayerUnit)
+signal landed(player: PlayerUnit, ground_pos: Vector3)
+signal lunged(player: PlayerUnit, ground_pos: Vector3, move_dir: Vector3)
+signal dashed(player: PlayerUnit, ground_pos: Vector3, move_dir: Vector3)
 signal swing_whiffed(player: PlayerUnit)
+signal skill_blocked(player: PlayerUnit, reason: String)
 
 const DEFAULT_CHARACTER_MODEL: PackedScene = preload("res://assets/models/characters/athlete_yuna.glb")
 const RACKET_MODEL: PackedScene = preload("res://assets/models/rackets/racket_pro.glb")
@@ -16,44 +20,88 @@ const INK_OUTLINE_SHADER: Shader = preload("res://assets/shaders/ink_outline.gds
 
 const CHARACTER_SCALE: float = 1.06
 
-# Realistic physical racket reach (arm + 0.78m racket = ~1.28m); farther up to 1.95m triggers a visible step-in lunge!
-const PHYSICAL_REACH_XZ: float = 1.34
-const PHYSICAL_REACH_Y: float = 1.62
-const LUNGE_MAX_XZ: float = 2.02
-const SWING_WINDUP_NORMAL: float = 0.065
-const SWING_WINDUP_SMASH: float = 0.115
-const SERVE_TOSS_DURATION: float = 0.16
-const SWING_FOLLOW_DURATION: float = 0.26
+# Realistic physical racket reach + swept multi-frame active contact window (fair, never telekinetic, never unfairly whiffs!)
+const PHYSICAL_REACH_XZ: float = 1.46
+const PHYSICAL_REACH_Y: float = 1.72
+const LUNGE_MAX_XZ: float = 2.18
+const SKILL_TRIGGER_XZ: float = 3.65
+const MAX_LUNGE_SPEED: float = 12.6
 
-# 100% identical fair stats for every character — no skills, pure timing & positioning!
+const SWING_WINDUP_NORMAL: float = 0.056
+const SWING_WINDUP_SMASH: float = 0.095
+const SWING_ACTIVE_NORMAL: float = 0.088
+const SWING_ACTIVE_AIR: float = 0.115
+const SERVE_TOSS_DURATION: float = 0.16
+const SWING_FOLLOW_DURATION: float = 0.28
+
+# Balanced fair base physical stats across all 4 heroes; each hero brings a unique signature Ultimate Skill!
 var player_id: int = 0
 var team: int = 0
 var role_index: int = 0
 var is_human: bool = false
+var is_local_viewer: bool = false
 var outfit_id: String = "blaze_red"
+var skill_ready: bool = false
+var focus_boost_active: bool = false
 
 var vel_xz: Vector2 = Vector2.ZERO
 var vel_y: float = 0.0
 var is_grounded: bool = true
 var hit_cooldown: float = 0.0
+var dash_cooldown: float = 0.0
 
 var _physics: BadmintonPhysics
 
-# Exact Contact-Frame Swing State Machine (NONE -> WINDUP -> FOLLOW_THROUGH)
-enum SwingState { NONE, SERVE_TOSS, WINDUP, FOLLOW }
+# Exact Multi-Phase Swing State Machine:
+# NONE -> SERVE_TOSS / WINDUP -> ACTIVE_SWEEP (continuous swept hitbox!) -> FOLLOW
+# Plus SKILL_CHARGE & SKILL_WINDUP for dramatic anime Ultimate Cut-in!
+enum SwingState { NONE, SERVE_TOSS, WINDUP, ACTIVE_SWEEP, FOLLOW, SKILL_CHARGE, SKILL_WINDUP }
 var _swing_state: SwingState = SwingState.NONE
 var _swing_elapsed: float = 0.0
 var _swing_windup_dur: float = SWING_WINDUP_NORMAL
+var _swing_active_dur: float = SWING_ACTIVE_NORMAL
 var _swing_kind: StringName = &"clear"
 var _swing_aim_world: Vector2 = Vector2(0.0, -4.0)
 var _swing_has_aim: bool = false
 var _swing_is_jump_smash: bool = false
 var _swing_backhand: bool = false
+var _swing_is_low: bool = false
+var _swing_is_lunge: bool = false
+var _swing_skill_id: StringName = &""
 var _contact_local_target: Vector3 = Vector3(0.32, 0.92, -0.42)
 
-# Visible step-in lunge so racket physically closes short gaps instead of phantom hits!
+# Responsive Input Buffers (eliminates dropped clicks & late/early jump frustrations!)
+var _jump_buffer: float = 0.0
+var _shot_buffer_timer: float = 0.0
+var _shot_buffer_kind: StringName = &""
+var _shot_buffer_aim: Vector2 = Vector2(0.0, -4.0)
+var _shot_buffer_has_aim: bool = false
+var _shot_buffer_is_skill: bool = false
+var _skill_hint_cd: float = 0.0
+
+# Smooth athletic dash, lunge, landing squash & point celebration emote
+var _dash_timer: float = 0.0
+var _dash_vel: Vector2 = Vector2.ZERO
+var _chill_timer: float = 0.0
+var _overdrive_timer: float = 0.0
+var _dash_locked_timer: float = 0.0
+var _time_slow_timer: float = 0.0
+var _haste_timer: float = 0.0
+var _external_push_xz: Vector2 = Vector2.ZERO
+var last_blink_origin: Vector3 = Vector3.ZERO
 var _lunge_timer: float = 0.0
 var _lunge_vel: Vector2 = Vector2.ZERO
+var _skill_windup_prog: float = 0.0
+var _last_contact_d_flat: float = 0.0
+var _last_contact_dy: float = 0.0
+var _land_squash: float = 0.0
+var _takeoff_stretch: float = 0.0
+var _prev_vel_xz: Vector2 = Vector2.ZERO
+var _accel_bank: Vector2 = Vector2.ZERO
+var _emote_state: int = 0 # 0 = none, 1 = celebrate win, -1 = slump loss
+var _emote_time: float = 0.0
+var _gaze_world_target: Vector3 = Vector3(0.0, 1.5, 0.0)
+var _has_gaze_target: bool = false
 
 var _visual_root: Node3D
 var _chibi_rig: Node3D
@@ -65,15 +113,21 @@ var _l_leg: Node3D
 var _r_leg: Node3D
 var _racket_mount: Node3D
 
+var _toon_mats: Array[ShaderMaterial] = []
 var _face_mat: ShaderMaterial
 var _face_tex_normal: Texture2D
 var _face_tex_action: Texture2D
 var _showing_action_face: bool = false
 var _anim_time: float = 0.0
 var _in_match_sim: bool = false
+var _aura_strength: float = 0.0
+var _aura_color: Color = Color(1.0, 0.55, 0.14)
 
 var _shadow_disc: MeshInstance3D
 var _selection_ring: Node3D
+var _skill_ready_ring: MeshInstance3D
+var _skill_ready_ring_mat: StandardMaterial3D
+var _smash_cue_ring: MeshInstance3D
 var _aim_reticle: Node3D
 var _aim_reticle_mat: StandardMaterial3D
 
@@ -82,11 +136,36 @@ func is_swing_backhand() -> bool:
 	return _swing_backhand
 
 
+func get_racket_head_world_pos() -> Vector3:
+	if _racket_mount != null and _racket_mount.is_inside_tree():
+		return _racket_mount.to_global(Vector3(0.0, 0.60, 0.0))
+	return global_position + Vector3(0.0, 1.25, 0.0)
+
+
+func get_hero_skill_cfg() -> Dictionary:
+	return HeroSkillDB.get_skill_for_outfit(outfit_id)
+
+
+func set_aura_state(strength: float, color: Color) -> void:
+	_aura_strength = strength
+	_aura_color = color
+	for m: ShaderMaterial in _toon_mats:
+		if m != null:
+			m.set_shader_parameter("aura_strength", strength)
+			m.set_shader_parameter("aura_color", color)
+
+
+func set_point_emote(won: bool) -> void:
+	_emote_state = 1 if won else -1
+	_emote_time = 0.0
+
+
 func setup(p_id: int, p_team: int, p_role: int, human: bool, p_physics: BadmintonPhysics, outfit_cfg: Dictionary, racket_cfg: Dictionary) -> void:
 	player_id = p_id
 	team = p_team
 	role_index = p_role
 	is_human = human
+	is_local_viewer = human
 	_physics = p_physics
 	outfit_id = str(outfit_cfg.get("id", "blaze_red"))
 	_build_visuals(outfit_cfg, racket_cfg)
@@ -95,24 +174,62 @@ func setup(p_id: int, p_team: int, p_role: int, human: bool, p_physics: Badminto
 func _process(delta: float) -> void:
 	if _chibi_rig != null and not _in_match_sim:
 		_anim_time += delta
-		_animate_chibi(delta, 0.0, true)
+		_animate_chibi(delta, Vector2.ZERO, true)
+
+
+func set_chill_slow(duration: float) -> void:
+	_chill_timer = maxf(_chill_timer, duration)
+
+
+func set_overdrive(duration: float) -> void:
+	_overdrive_timer = maxf(_overdrive_timer, duration)
+	set_aura_state(1.45, Color(1.0, 0.84, 0.16))
+
+
+func is_overdrive_active() -> bool:
+	return _overdrive_timer > 0.0
+
+
+func set_dash_locked(duration: float) -> void:
+	_dash_locked_timer = maxf(_dash_locked_timer, duration)
+
+
+func set_time_slow(duration: float) -> void:
+	_time_slow_timer = maxf(_time_slow_timer, duration)
+
+
+func set_haste(duration: float) -> void:
+	_haste_timer = maxf(_haste_timer, duration)
+
+
+func apply_external_push(push_vel_xz: Vector2) -> void:
+	_external_push_xz = push_vel_xz
+
+
+func clear_combat_statuses() -> void:
+	_chill_timer = 0.0
+	_overdrive_timer = 0.0
+	_dash_locked_timer = 0.0
+	_time_slow_timer = 0.0
+	_haste_timer = 0.0
+	_external_push_xz = Vector2.ZERO
+	var oa := get_node_or_null("DragonOverdriveAura")
+	if oa != null:
+		oa.queue_free()
+	var pw := get_node_or_null("PhoenixWings3D")
+	if pw != null:
+		pw.queue_free()
 
 
 func _hero_key() -> String:
-	match outfit_id:
-		"striker_blue":
-			return "kai"
-		"phantom_black":
-			return "hana"
-		"sakura_white":
-			return "ren"
-		_:
-			return "yuna"
+	var sk := get_hero_skill_cfg()
+	return str(sk.get("hero_key", "yuna"))
 
 
 func _build_visuals(outfit_cfg: Dictionary, racket_cfg: Dictionary) -> void:
 	if _visual_root != null:
 		_visual_root.queue_free()
+	_toon_mats.clear()
 
 	_visual_root = Node3D.new()
 	_visual_root.name = "CharacterRigRoot"
@@ -140,7 +257,11 @@ func _build_visuals(outfit_cfg: Dictionary, racket_cfg: Dictionary) -> void:
 	_face_tex_action = load(face_a) as Texture2D if ResourceLoader.exists(face_a) else _face_tex_normal
 	var jersey_tex: Texture2D = load(jersey_p) as Texture2D if ResourceLoader.exists(jersey_p) else null
 
-	_apply_chibi_materials(_chibi_rig, jersey_tex)
+	var sk := get_hero_skill_cfg()
+	_aura_color = sk["primary_color"] as Color
+
+	_apply_chibi_materials(_chibi_rig, jersey_tex, sk["rim_color"] as Color, sk)
+	_attach_hero_accessory(sk)
 
 	if _r_hand != null:
 		_racket_mount = Node3D.new()
@@ -149,18 +270,18 @@ func _build_visuals(outfit_cfg: Dictionary, racket_cfg: Dictionary) -> void:
 		_r_hand.add_child(_racket_mount)
 
 		var racket := RACKET_MODEL.instantiate() as Node3D
-		racket.scale = Vector3.ONE * 0.96
+		racket.scale = Vector3.ONE * 0.98
 		_racket_mount.add_child(racket)
 		_apply_racket_materials(racket, racket_cfg)
 
-	_animate_chibi(1.0, 0.0, true)
+	_animate_chibi(1.0, Vector2.ZERO, true)
 
 	var sh_cyl := CylinderMesh.new()
 	sh_cyl.top_radius = 0.42
 	sh_cyl.bottom_radius = 0.42
 	sh_cyl.height = 0.008
 	var sh_mat := StandardMaterial3D.new()
-	sh_mat.albedo_color = Color(0.05, 0.08, 0.14, 0.36)
+	sh_mat.albedo_color = Color(0.05, 0.08, 0.14, 0.38)
 	sh_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	sh_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_shadow_disc = MeshInstance3D.new()
@@ -200,6 +321,41 @@ func _build_visuals(outfit_cfg: Dictionary, racket_cfg: Dictionary) -> void:
 	sel_i.scale = Vector3(1.0, 0.14, 1.0)
 	sel_i.position.y = 0.004
 	_selection_ring.add_child(sel_i)
+
+	# Orbiting glowing Ultimate Skill Ready ring around athlete's feet!
+	var skr_t := TorusMesh.new()
+	skr_t.inner_radius = 0.60
+	skr_t.outer_radius = 0.68
+	skr_t.rings = 32
+	_skill_ready_ring_mat = StandardMaterial3D.new()
+	_skill_ready_ring_mat.albedo_color = Color(_aura_color.r * 1.9, _aura_color.g * 1.9, _aura_color.b * 1.9, 0.88)
+	_skill_ready_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_skill_ready_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_skill_ready_ring = MeshInstance3D.new()
+	_skill_ready_ring.mesh = skr_t
+	_skill_ready_ring.material_override = _skill_ready_ring_mat
+	_skill_ready_ring.scale = Vector3(1.0, 0.14, 1.0)
+	_skill_ready_ring.position = Vector3(0.0, 0.030, 0.0)
+	_skill_ready_ring.visible = false
+	add_child(_skill_ready_ring)
+
+	# Subtle pulsing golden Jump-Smash readiness cue around human player!
+	if is_human:
+		var cue_t := TorusMesh.new()
+		cue_t.inner_radius = 0.54
+		cue_t.outer_radius = 0.59
+		cue_t.rings = 28
+		var cue_m := StandardMaterial3D.new()
+		cue_m.albedo_color = Color(1.7, 1.1, 0.25, 0.82)
+		cue_m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		cue_m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_smash_cue_ring = MeshInstance3D.new()
+		_smash_cue_ring.mesh = cue_t
+		_smash_cue_ring.material_override = cue_m
+		_smash_cue_ring.scale = Vector3(1.0, 0.12, 1.0)
+		_smash_cue_ring.position = Vector3(0.0, 0.026, 0.0)
+		_smash_cue_ring.visible = false
+		add_child(_smash_cue_ring)
 
 	# Clean minimalist directional aim reticle on opponent's court (PC desktop only)
 	if is_human and PlatformProfile.is_pc():
@@ -260,7 +416,7 @@ func _find_node(root: Node, target: String) -> Node:
 	return null
 
 
-func _make_chibi_mat(col: Color, tex: Texture2D = null, outline_w: float = 0.018) -> ShaderMaterial:
+func _make_chibi_mat(col: Color, tex: Texture2D = null, outline_w: float = 0.018, rim_col: Color = Color(0.95, 0.98, 1.0)) -> ShaderMaterial:
 	var outline := ShaderMaterial.new()
 	outline.shader = INK_OUTLINE_SHADER
 	outline.set_shader_parameter("outline_color", Color(0.075, 0.082, 0.115, 1.0))
@@ -274,12 +430,17 @@ func _make_chibi_mat(col: Color, tex: Texture2D = null, outline_w: float = 0.018
 		mat.set_shader_parameter("use_texture", true)
 	else:
 		mat.set_shader_parameter("use_texture", false)
-	mat.set_shader_parameter("shadow_tint", Color(0.76, 0.74, 0.84, 1.0))
+	mat.set_shader_parameter("shadow_tint", Color(0.75, 0.72, 0.86, 1.0))
+	mat.set_shader_parameter("rim_color", rim_col)
+	mat.set_shader_parameter("rim_strength", 0.30)
+	mat.set_shader_parameter("aura_color", _aura_color)
+	mat.set_shader_parameter("aura_strength", 0.0)
 	mat.next_pass = outline
+	_toon_mats.append(mat)
 	return mat
 
 
-func _apply_chibi_materials(node: Node, jersey_tex: Texture2D) -> void:
+func _apply_chibi_materials(node: Node, jersey_tex: Texture2D, rim_col: Color, hero_cfg: Dictionary = {}) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		if mi.mesh != null:
@@ -290,16 +451,107 @@ func _apply_chibi_materials(node: Node, jersey_tex: Texture2D) -> void:
 				if orig is StandardMaterial3D:
 					col = (orig as StandardMaterial3D).albedo_color
 				if mname == "ChibiFace":
-					_face_mat = _make_chibi_mat(Color(1.0, 1.0, 1.0), _face_tex_normal, 0.020)
+					_face_mat = _make_chibi_mat(Color(1.0, 1.0, 1.0), _face_tex_normal, 0.020, rim_col)
 					mi.set_surface_override_material(s, _face_mat)
 				elif mname == "ChibiJersey":
-					mi.set_surface_override_material(s, _make_chibi_mat(Color(1.0, 1.0, 1.0), jersey_tex, 0.019))
+					mi.set_surface_override_material(s, _make_chibi_mat(Color(1.0, 1.0, 1.0), jersey_tex, 0.019, rim_col))
+				elif mname == "ChibiHair" and hero_cfg.has("hair_color"):
+					mi.set_surface_override_material(s, _make_chibi_mat(hero_cfg["hair_color"] as Color, null, 0.019, rim_col))
+				elif mname == "ChibiAccent" and hero_cfg.has("hair_accent_color"):
+					mi.set_surface_override_material(s, _make_chibi_mat(hero_cfg["hair_accent_color"] as Color, null, 0.016, rim_col))
+				elif mname == "ChibiShorts" and hero_cfg.has("shorts_color"):
+					mi.set_surface_override_material(s, _make_chibi_mat(hero_cfg["shorts_color"] as Color, null, 0.018, rim_col))
+				elif mname == "ChibiShoe" and hero_cfg.has("shoe_color"):
+					mi.set_surface_override_material(s, _make_chibi_mat(hero_cfg["shoe_color"] as Color, null, 0.016, rim_col))
 				elif mname == "ChibiKneePad":
-					mi.set_surface_override_material(s, _make_chibi_mat(col, null, 0.012))
+					mi.set_surface_override_material(s, _make_chibi_mat(col, null, 0.012, rim_col))
 				else:
-					mi.set_surface_override_material(s, _make_chibi_mat(col, null, 0.018))
+					mi.set_surface_override_material(s, _make_chibi_mat(col, null, 0.018, rim_col))
 	for c in node.get_children():
-		_apply_chibi_materials(c, jersey_tex)
+		_apply_chibi_materials(c, jersey_tex, rim_col, hero_cfg)
+
+
+func _attach_hero_accessory(hero_cfg: Dictionary) -> void:
+	if _head_pivot == null:
+		return
+	var acc: StringName = hero_cfg.get("accessory", &"none")
+	if acc == &"none":
+		return
+	var prim: Color = hero_cfg.get("primary_color", Color.WHITE)
+	var accent: Color = hero_cfg.get("accent_color", Color.WHITE)
+	var root := Node3D.new()
+	root.name = "HeroAccessory"
+	_head_pivot.add_child(root)
+
+	match acc:
+		&"ice_tiara":
+			# Crystalline 3-spike frost tiara above brow!
+			for sp in [[Vector3(0.0, 0.28, -0.22), 0.14, 0.0], [Vector3(-0.12, 0.24, -0.20), 0.10, 0.35], [Vector3(0.12, 0.24, -0.20), 0.10, -0.35]]:
+				var c := CylinderMesh.new()
+				c.top_radius = 0.005; c.bottom_radius = 0.042; c.height = float(sp[1]); c.radial_segments = 6
+				var m := MeshInstance3D.new()
+				m.mesh = c
+				m.material_override = _make_chibi_mat(accent, null, 0.012, prim)
+				m.position = sp[0] as Vector3
+				m.rotation.z = float(sp[2])
+				root.add_child(m)
+		&"cyber_visor":
+			# Glowing electric lightning visor across forehead!
+			var bm := BoxMesh.new()
+			bm.size = Vector3(0.46, 0.095, 0.14)
+			var vm := StandardMaterial3D.new()
+			vm.albedo_color = accent
+			vm.emission_enabled = true; vm.emission = prim; vm.emission_energy_multiplier = 1.9
+			var mi := MeshInstance3D.new()
+			mi.mesh = bm; mi.material_override = vm
+			mi.position = Vector3(0.0, 0.10, -0.24)
+			root.add_child(mi)
+		&"sakura_ribbon":
+			# Cute twin cherry-blossom hair ornaments on side of head!
+			for off in [Vector3(-0.27, 0.16, -0.06), Vector3(0.27, 0.16, -0.06)]:
+				var s := SphereMesh.new(); s.radius = 0.085; s.height = 0.13
+				var mi := MeshInstance3D.new()
+				mi.mesh = s
+				mi.material_override = _make_chibi_mat(prim, null, 0.014, accent)
+				mi.position = off
+				root.add_child(mi)
+		&"viper_headband":
+			# Sleek neon emerald headband + flowing back ties!
+			var t := TorusMesh.new(); t.inner_radius = 0.25; t.outer_radius = 0.305; t.rings = 24
+			var mi := MeshInstance3D.new()
+			mi.mesh = t
+			mi.material_override = _make_chibi_mat(prim, null, 0.012, accent)
+			mi.position = Vector3(0.0, 0.12, 0.0)
+			mi.scale = Vector3(1.0, 0.48, 1.0)
+			root.add_child(mi)
+		&"cosmic_halo":
+			# Floating tilted golden-violet cosmic halo above crown!
+			var t := TorusMesh.new(); t.inner_radius = 0.26; t.outer_radius = 0.31; t.rings = 28
+			var hm := StandardMaterial3D.new()
+			hm.albedo_color = accent
+			hm.emission_enabled = true; hm.emission = accent; hm.emission_energy_multiplier = 2.0
+			var mi := MeshInstance3D.new()
+			mi.mesh = t; mi.material_override = hm
+			mi.position = Vector3(0.0, 0.42, 0.0)
+			mi.rotation = Vector3(0.18, 0.0, -0.15)
+			root.add_child(mi)
+		&"phoenix_crown":
+			# Regal Emperor golden crown ring + crimson center gem!
+			var t := TorusMesh.new(); t.inner_radius = 0.21; t.outer_radius = 0.26; t.rings = 24
+			var cm := StandardMaterial3D.new()
+			cm.albedo_color = accent
+			cm.emission_enabled = true; cm.emission = accent; cm.emission_energy_multiplier = 1.65
+			var ring := MeshInstance3D.new()
+			ring.mesh = t; ring.material_override = cm
+			ring.position = Vector3(0.0, 0.29, 0.0)
+			root.add_child(ring)
+			for i: int in range(5):
+				var ang := (float(i) / 5.0) * TAU
+				var sp := CylinderMesh.new(); sp.top_radius = 0.005; sp.bottom_radius = 0.036; sp.height = 0.14; sp.radial_segments = 6
+				var si := MeshInstance3D.new()
+				si.mesh = sp; si.material_override = cm
+				si.position = Vector3(sin(ang) * 0.22, 0.36, -cos(ang) * 0.22)
+				root.add_child(si)
 
 
 func _apply_racket_materials(node: Node, racket_cfg: Dictionary) -> void:
@@ -334,19 +586,21 @@ func _set_expression(action_face: bool) -> void:
 		_face_mat.set_shader_parameter("albedo_texture", tex)
 
 
-func _animate_chibi(dt: float, speed_abs: float, showcase_pose: bool = false) -> void:
+func _animate_chibi(dt: float, local_vel_xz: Vector2, showcase_pose: bool = false) -> void:
 	if _chibi_rig == null:
 		return
-	var k := 1.0 if dt >= 0.5 else (1.0 - exp(-28.0 * dt))
+	var k := 1.0 if dt >= 0.5 else (1.0 - exp(-26.0 * dt))
 	var t := _anim_time
-	var breath := sin(t * 3.0)
+	var breath := sin(t * 3.2)
+	var speed_abs := local_vel_xz.length()
 
 	var rig_scale := Vector3.ONE * CHARACTER_SCALE
+	var rig_y_off := 0.0
 	var head_rot := Vector3.ZERO
 	var torso_rot := Vector3.ZERO
-	var l_hand_pos := Vector3(-0.33, 0.58, -0.08)
-	var r_hand_pos := Vector3(0.35, 0.62, -0.14)
-	var racket_rot := Vector3(-0.42, 0.18, -0.25)
+	var l_hand_pos := Vector3(-0.34, 0.58, -0.10)
+	var r_hand_pos := Vector3(0.35, 0.64, -0.18)
+	var racket_rot := Vector3(-0.44, 0.20, -0.26)
 	var l_leg_rot := Vector3.ZERO
 	var r_leg_rot := Vector3.ZERO
 	var want_action := false
@@ -354,92 +608,213 @@ func _animate_chibi(dt: float, speed_abs: float, showcase_pose: bool = false) ->
 	var side_sign := -1.0 if _swing_backhand else 1.0
 
 	if showcase_pose:
-		var bounce := absf(sin(t * 2.6)) * 0.025
-		rig_scale = Vector3(1.0 - bounce * 0.6, 1.0 + bounce, 1.0 - bounce * 0.6) * CHARACTER_SCALE
-		head_rot = Vector3(0.03 * sin(t * 2.0), 0.07 * sin(t * 1.4), 0.05 * sin(t * 2.4))
-		l_hand_pos = Vector3(-0.35, 0.56 + sin(t * 3.0) * 0.03, -0.08)
-		r_hand_pos = Vector3(0.36, 0.66 + sin(t * 3.0 + 1.0) * 0.035, -0.16)
-		racket_rot = Vector3(-0.26 + sin(t * 2.6) * 0.10, 0.25, -0.32)
-		l_leg_rot = Vector3(0.05, 0.0, -0.04)
-		r_leg_rot = Vector3(-0.05, 0.0, 0.04)
+		# Lively charismatic hero idle showcase in Title / Locker!
+		var bounce := absf(sin(t * 2.8)) * 0.028
+		rig_scale = Vector3(1.0 - bounce * 0.55, 1.0 + bounce, 1.0 - bounce * 0.55) * CHARACTER_SCALE
+		torso_rot = Vector3(-0.04 + sin(t * 2.2) * 0.03, sin(t * 1.4) * 0.12, sin(t * 2.0) * 0.04)
+		head_rot = Vector3(0.03 * sin(t * 2.0), 0.10 * sin(t * 1.5), 0.05 * sin(t * 2.4))
+		l_hand_pos = Vector3(-0.36, 0.56 + sin(t * 3.0) * 0.04, -0.10)
+		r_hand_pos = Vector3(0.38, 0.70 + sin(t * 3.0 + 1.0) * 0.045, -0.20)
+		racket_rot = Vector3(-0.24 + sin(t * 2.6) * 0.14, 0.26, -0.34 + cos(t * 2.2) * 0.08)
+		l_leg_rot = Vector3(0.06, 0.0, -0.05)
+		r_leg_rot = Vector3(-0.06, 0.0, 0.05)
+	elif _swing_state == SwingState.SKILL_CHARGE:
+		# HEROIC ANIME ULTIMATE CUT-IN POSE — dramatic coiled mid-air power arch!
+		var pulse := sin(t * 20.0) * 0.035
+		want_action = true
+		rig_scale = Vector3(0.86 - pulse, 1.22 + pulse, 0.86 - pulse) * CHARACTER_SCALE
+		torso_rot = Vector3(0.58, -0.72, -0.15)
+		head_rot = Vector3(-0.16, 0.44, 0.08)
+		r_hand_pos = Vector3(0.48, 1.44, 0.36)
+		racket_rot = Vector3(1.72, 0.24, -0.28)
+		l_hand_pos = Vector3(-0.44, 1.20, -0.38)
+		l_leg_rot = Vector3(-0.95, 0.0, -0.18)
+		r_leg_rot = Vector3(0.46, 0.0, 0.16)
+	elif _swing_state == SwingState.SKILL_WINDUP:
+		# Dramatic slow-motion overhead whip plunging down right into contact!
+		var wp := clampf(_skill_windup_prog, 0.0, 1.0)
+		want_action = true
+		rig_scale = Vector3(lerpf(0.86, 1.12, wp), lerpf(1.20, 0.90, wp), lerpf(0.86, 1.12, wp)) * CHARACTER_SCALE
+		torso_rot = Vector3(lerpf(0.58, -0.36, wp), lerpf(-0.72, 0.42, wp), lerpf(-0.14, 0.10, wp))
+		head_rot = Vector3(lerpf(-0.16, 0.06, wp), lerpf(0.44, -0.10, wp), 0.0)
+		r_hand_pos = Vector3(lerpf(0.48, 0.14, wp), lerpf(1.44, 1.12, wp), lerpf(0.36, -0.46, wp))
+		racket_rot = Vector3(lerpf(1.72, -1.65, wp), 0.20, -0.34)
+		l_hand_pos = Vector3(-0.44, lerpf(1.20, 0.56, wp), lerpf(-0.38, 0.18, wp))
+		l_leg_rot = Vector3(lerpf(-0.95, 0.48, wp), 0.0, -0.15)
+		r_leg_rot = Vector3(lerpf(0.46, -0.72, wp), 0.0, 0.15)
+	elif _emote_state != 0 and _swing_state == SwingState.NONE:
+		# Victory fist-pump celebration or brief defeated slump on Point/Set/Match end!
+		if _emote_state > 0:
+			var hop := absf(sin(_emote_time * 9.5))
+			rig_y_off = hop * 0.26
+			rig_scale = Vector3(1.0 - hop * 0.08, 1.0 + hop * 0.12, 1.0 - hop * 0.08) * CHARACTER_SCALE
+			torso_rot = Vector3(0.14, sin(_emote_time * 7.0) * 0.22, 0.0)
+			head_rot = Vector3(0.14, 0.0, sin(_emote_time * 7.0) * 0.10)
+			l_hand_pos = Vector3(-0.38, 1.06 + hop * 0.12, -0.14)
+			r_hand_pos = Vector3(0.40, 1.18 + hop * 0.14, -0.16)
+			racket_rot = Vector3(0.22 + sin(_emote_time * 12.0) * 0.22, 0.15, -0.12)
+			l_leg_rot = Vector3(-hop * 0.42, 0.0, -0.12)
+			r_leg_rot = Vector3(-hop * 0.30, 0.0, 0.12)
+		else:
+			var slump := minf(1.0, _emote_time * 3.5)
+			torso_rot = Vector3(-0.28 * slump, 0.0, 0.0)
+			head_rot = Vector3(-0.26 * slump, sin(_emote_time * 8.0) * 0.14, 0.0)
+			l_hand_pos = Vector3(-0.32, 0.44, -0.06)
+			r_hand_pos = Vector3(0.32, 0.44, -0.08)
+			racket_rot = Vector3(-1.30, 0.10, -0.12)
+			l_leg_rot = Vector3(0.08, 0.0, -0.05)
+			r_leg_rot = Vector3(-0.08, 0.0, 0.05)
 	elif _swing_state == SwingState.SERVE_TOSS:
 		# Smooth underhand badminton serve toss: left hand lifts shuttle while right racket coils back!
 		var p := clampf(_swing_elapsed / SERVE_TOSS_DURATION, 0.0, 1.0)
 		want_action = true
-		torso_rot = Vector3(-0.14, lerpf(-0.28, 0.18, p), 0.0)
-		l_hand_pos = Vector3(-0.22, lerpf(0.72, 0.96, p), -0.38)
-		r_hand_pos = Vector3(0.36, lerpf(0.38, 0.66, p), lerpf(0.28, -0.38, p))
-		racket_rot = Vector3(lerpf(1.25, -0.78, p), 0.12, -0.22)
-	elif _swing_state == SwingState.WINDUP:
-		# Dynamic windup coiling back & tracking right toward exact shuttle contact height/side!
-		var p := clampf(_swing_elapsed / maxf(0.01, _swing_windup_dur), 0.0, 1.0)
+		torso_rot = Vector3(-0.16, lerpf(-0.36, 0.24, p), 0.0)
+		l_hand_pos = Vector3(-0.22, lerpf(0.72, 1.02, p), -0.40)
+		r_hand_pos = Vector3(0.36, lerpf(0.34, 0.72, p), lerpf(0.32, -0.42, p))
+		racket_rot = Vector3(lerpf(1.38, -0.88, p), 0.14, -0.24)
+		l_leg_rot = Vector3(-0.24, 0.0, -0.06)
+		r_leg_rot = Vector3(0.26, 0.0, 0.06)
+	elif _swing_state == SwingState.WINDUP or _swing_state == SwingState.ACTIVE_SWEEP:
+		var total_w := maxf(0.01, _swing_windup_dur + _swing_active_dur * 0.45)
+		var p := clampf(_swing_elapsed / total_w, 0.0, 1.0)
 		want_action = true
 		if _swing_kind == &"smash":
-			# Heroic coiled mid-air Jump Smash arch -> whips right into exact shuttle contact!
-			rig_scale = Vector3(lerpf(0.86, 0.94, p), lerpf(1.20, 1.08, p), lerpf(0.86, 0.94, p)) * CHARACTER_SCALE
-			torso_rot = Vector3(lerpf(0.46, 0.08, p), lerpf(-0.56 * side_sign, -0.14 * side_sign, p), lerpf(-0.10 * side_sign, 0.0, p))
-			r_hand_pos = Vector3(0.38 * side_sign, lerpf(1.36, _contact_local_target.y, p), lerpf(0.32, _contact_local_target.z, p))
-			racket_rot = Vector3(lerpf(1.42, -0.45, p), 0.14 * side_sign, -0.20 * side_sign)
-			l_hand_pos = Vector3(-0.34 * side_sign, lerpf(1.04, 0.86, p), -0.32)
-			l_leg_rot = Vector3(-0.82, 0.0, -0.14)
-			r_leg_rot = Vector3(-0.56, 0.0, 0.14)
+			# Authentic Pro Scissor-Kick Jump Smash coil -> lightning whip into exact shuttle point!
+			rig_scale = Vector3(lerpf(0.84, 0.96, p), lerpf(1.22, 1.06, p), lerpf(0.84, 0.96, p)) * CHARACTER_SCALE
+			torso_rot = Vector3(lerpf(0.52, -0.08, p), lerpf(-0.62 * side_sign, 0.08 * side_sign, p), lerpf(-0.12 * side_sign, 0.04 * side_sign, p))
+			r_hand_pos = Vector3(lerpf(0.42 * side_sign, _contact_local_target.x, p), lerpf(1.42, _contact_local_target.y, p), lerpf(0.36, _contact_local_target.z, p))
+			racket_rot = Vector3(lerpf(1.60, -0.68, p), 0.18 * side_sign, -0.22 * side_sign)
+			l_hand_pos = Vector3(-0.38 * side_sign, lerpf(1.16, 0.72, p), lerpf(-0.34, -0.10, p))
+			# Scissor-kick legs swap dynamically!
+			l_leg_rot = Vector3(lerpf(-0.88, 0.25, p), 0.0, -0.15)
+			r_leg_rot = Vector3(lerpf(0.36, -0.72, p), 0.0, 0.15)
+		elif _swing_is_lunge or _swing_is_low:
+			# Deep athletic split-lunge underhand scoop/lift!
+			rig_y_off = -0.14
+			torso_rot = Vector3(-0.38, lerpf(-0.32 * side_sign, 0.18 * side_sign, p), -0.14 * side_sign)
+			r_hand_pos = Vector3(lerpf(0.38 * side_sign, _contact_local_target.x, p), lerpf(0.36, _contact_local_target.y, p), lerpf(0.16, _contact_local_target.z - 0.16, p))
+			racket_rot = Vector3(lerpf(1.05, -0.95, p), 0.28 * side_sign, -0.20 * side_sign)
+			l_hand_pos = Vector3(-0.42 * side_sign, 0.66, 0.26)
+			l_leg_rot = Vector3(-0.78, 0.0, -0.12)
+			r_leg_rot = Vector3(0.84, 0.0, 0.12)
 		elif _swing_kind == &"drop":
-			torso_rot = Vector3(-0.14, -0.22 * side_sign, 0.0)
-			r_hand_pos = Vector3(lerpf(0.36 * side_sign, _contact_local_target.x, p), lerpf(0.96, _contact_local_target.y, p), lerpf(0.12, _contact_local_target.z, p))
-			racket_rot = Vector3(lerpf(0.35, -0.82, p), 0.28 * side_sign, -0.18 * side_sign)
+			torso_rot = Vector3(-0.16, lerpf(-0.28 * side_sign, 0.10 * side_sign, p), 0.0)
+			r_hand_pos = Vector3(lerpf(0.38 * side_sign, _contact_local_target.x, p), lerpf(1.02, _contact_local_target.y, p), lerpf(0.14, _contact_local_target.z, p))
+			racket_rot = Vector3(lerpf(0.45, -0.88, p), 0.32 * side_sign, -0.18 * side_sign)
+			l_hand_pos = Vector3(-0.34 * side_sign, 0.78, -0.16)
 		else:
-			torso_rot = Vector3(lerpf(0.18, -0.05, p), -0.30 * side_sign, 0.0)
-			r_hand_pos = Vector3(lerpf(0.40 * side_sign, _contact_local_target.x, p), lerpf(0.60, _contact_local_target.y, p), lerpf(0.26, _contact_local_target.z, p))
-			racket_rot = Vector3(lerpf(0.95, -0.65, p), 0.18 * side_sign, -0.22 * side_sign)
+			# Crisp Overhead Clear / Backhand Drive whip!
+			torso_rot = Vector3(lerpf(0.24, -0.10, p), lerpf(-0.42 * side_sign, 0.16 * side_sign, p), 0.0)
+			r_hand_pos = Vector3(lerpf(0.42 * side_sign, _contact_local_target.x, p), lerpf(0.86, _contact_local_target.y, p), lerpf(0.28, _contact_local_target.z, p))
+			racket_rot = Vector3(lerpf(1.15, -0.78, p), 0.22 * side_sign, -0.24 * side_sign)
+			l_hand_pos = Vector3(-0.36 * side_sign, 0.88, -0.24)
 	elif _swing_state == SwingState.FOLLOW:
-		# Crisp follow-through sweeping past the body right AFTER racket hits shuttle!
 		var p := clampf(_swing_elapsed / SWING_FOLLOW_DURATION, 0.0, 1.0)
-		want_action = true
+		var ease_p := 1.0 - pow(1.0 - p, 2.2)
+		want_action = p < 0.72
 		if _swing_kind == &"smash":
-			# Violent whip follow-through slamming downward across the torso!
-			rig_scale = Vector3(lerpf(1.12, 1.0, p), lerpf(0.88, 1.0, p), lerpf(1.12, 1.0, p)) * CHARACTER_SCALE
-			torso_rot = Vector3(lerpf(-0.46, -0.08, p), lerpf(0.54 * side_sign, 0.0, p), 0.0)
-			r_hand_pos = Vector3(lerpf(-0.22 * side_sign, 0.34, p), lerpf(0.38, 0.64, p), lerpf(-0.56, -0.18, p))
-			racket_rot = Vector3(lerpf(-2.45, -0.45, p), 0.18, -0.44 * side_sign)
-			l_hand_pos = Vector3(-0.42 * side_sign, 0.38, 0.22)
+			# Explosive cross-body smash follow-through with scissor-leg landing prep!
+			rig_scale = Vector3(lerpf(1.15, 1.0, ease_p), lerpf(0.86, 1.0, ease_p), lerpf(1.15, 1.0, ease_p)) * CHARACTER_SCALE
+			torso_rot = Vector3(lerpf(-0.54, -0.08, ease_p), lerpf(0.64 * side_sign, 0.0, ease_p), lerpf(0.12 * side_sign, 0.0, ease_p))
+			r_hand_pos = Vector3(lerpf(-0.28 * side_sign, 0.35, ease_p), lerpf(0.32, 0.64, ease_p), lerpf(-0.58, -0.18, ease_p))
+			racket_rot = Vector3(lerpf(-2.65, -0.44, ease_p), 0.22, -0.48 * side_sign)
+			l_hand_pos = Vector3(-0.44 * side_sign, 0.38, 0.26)
+			if not is_grounded:
+				l_leg_rot = Vector3(lerpf(0.55, -0.12, ease_p), 0.0, -0.10)
+				r_leg_rot = Vector3(lerpf(-0.62, 0.12, ease_p), 0.0, 0.10)
+		elif _swing_is_lunge or _swing_is_low:
+			rig_y_off = lerpf(-0.14, 0.0, ease_p)
+			torso_rot = Vector3(lerpf(-0.24, -0.06, ease_p), lerpf(0.30 * side_sign, 0.0, ease_p), 0.0)
+			r_hand_pos = Vector3(lerpf(0.06 * side_sign, 0.35, ease_p), lerpf(1.04, 0.64, ease_p), lerpf(-0.46, -0.18, ease_p))
+			racket_rot = Vector3(lerpf(-1.65, -0.44, ease_p), 0.20, -0.22)
+			l_leg_rot = Vector3(lerpf(-0.65, 0.0, ease_p), 0.0, -0.08)
+			r_leg_rot = Vector3(lerpf(0.68, 0.0, ease_p), 0.0, 0.08)
 		elif _swing_kind == &"drop":
-			torso_rot = Vector3(-0.20, 0.16 * side_sign, 0.0)
-			r_hand_pos = Vector3(lerpf(0.10 * side_sign, 0.34, p), lerpf(0.74, 0.64, p), lerpf(-0.44, -0.18, p))
-			racket_rot = Vector3(lerpf(-1.35, -0.42, p), 0.30, -0.22)
+			torso_rot = Vector3(lerpf(-0.22, -0.06, ease_p), lerpf(0.20 * side_sign, 0.0, ease_p), 0.0)
+			r_hand_pos = Vector3(lerpf(0.08 * side_sign, 0.35, ease_p), lerpf(0.74, 0.64, ease_p), lerpf(-0.46, -0.18, ease_p))
+			racket_rot = Vector3(lerpf(-1.42, -0.44, ease_p), 0.30, -0.22)
 		else:
-			torso_rot = Vector3(lerpf(-0.22, -0.08, p), lerpf(0.32 * side_sign, 0.0, p), 0.0)
-			r_hand_pos = Vector3(lerpf(-0.08 * side_sign, 0.34, p), lerpf(1.06, 0.64, p), lerpf(-0.42, -0.18, p))
-			racket_rot = Vector3(lerpf(-1.75, -0.42, p), 0.22, -0.24)
+			torso_rot = Vector3(lerpf(-0.26, -0.06, ease_p), lerpf(0.38 * side_sign, 0.0, ease_p), 0.0)
+			r_hand_pos = Vector3(lerpf(-0.12 * side_sign, 0.35, ease_p), lerpf(1.08, 0.64, ease_p), lerpf(-0.44, -0.18, ease_p))
+			racket_rot = Vector3(lerpf(-1.85, -0.44, ease_p), 0.24, -0.26)
 	elif not is_grounded:
-		# Athletic coiled mid-air stance ready for manual LMB Jump Smash or RMB Jump Drop!
+		# Athletic coiled mid-air jump-smash readiness stance (rising stretch -> apex bow coil -> descent prep!)
+		var rise_f := clampf(vel_y / 7.5, -1.0, 1.0)
 		want_action = true
-		rig_scale = Vector3(0.90, 1.14, 0.90) * CHARACTER_SCALE
-		torso_rot = Vector3(0.32, -0.34, 0.0)
-		r_hand_pos = Vector3(0.36, 1.26, 0.20)
-		racket_rot = Vector3(1.18, 0.16, -0.18)
-		l_hand_pos = Vector3(-0.36, 0.98, -0.24)
-		l_leg_rot = Vector3(-0.76, 0.0, -0.12)
-		r_leg_rot = Vector3(-0.52, 0.0, 0.12)
+		rig_scale = Vector3(0.90, 1.14 + maxf(0.0, rise_f) * 0.06, 0.90) * CHARACTER_SCALE
+		torso_rot = Vector3(lerpf(0.18, 0.38, maxf(0.0, rise_f)), -0.38, -0.06)
+		r_hand_pos = Vector3(0.38, 1.32, 0.22)
+		racket_rot = Vector3(1.26, 0.18, -0.20)
+		l_hand_pos = Vector3(-0.38, 1.04, -0.26)
+		l_leg_rot = Vector3(-0.82, 0.0, -0.14)
+		r_leg_rot = Vector3(0.24 if rise_f > -0.2 else -0.44, 0.0, 0.14)
 	elif speed_abs > 0.35:
-		var s := sin(t * 14.5)
-		var hop := absf(s) * 0.045
-		rig_scale = Vector3(1.0 - hop * 0.5, 1.0 + hop, 1.0 - hop * 0.5) * CHARACTER_SCALE
-		torso_rot = Vector3(-0.16, -s * 0.10, 0.0)
-		l_leg_rot = Vector3(s * 0.85, 0.0, 0.0)
-		r_leg_rot = Vector3(-s * 0.85, 0.0, 0.0)
-		l_hand_pos = Vector3(-0.35, 0.58 + hop, -0.08 - s * 0.18)
-		r_hand_pos = Vector3(0.36, 0.66 + hop, -0.18 + s * 0.14)
-		racket_rot = Vector3(-0.48 + s * 0.18, 0.22, -0.28)
+		# 8-Way Directional Badminton Footwork: forward sprint, backpedal, or lateral chasse shuffle!
+		var fwd_spd := -local_vel_xz.y # -Z is forward!
+		var lat_spd := local_vel_xz.x  # +X is right!
+		var cadence := clampf(11.0 + speed_abs * 0.65, 11.0, 17.5)
+		var s := sin(t * cadence)
+		var hop := absf(s) * 0.052
+		var bank_z := clampf(-lat_spd * 0.026 - _accel_bank.x * 0.015, -0.26, 0.26)
+		var pitch_x := clampf(-fwd_spd * 0.024 - _accel_bank.y * 0.012, -0.26, 0.18)
+
+		rig_scale = Vector3(1.0 - hop * 0.45, 1.0 + hop, 1.0 - hop * 0.45) * CHARACTER_SCALE
+		torso_rot = Vector3(pitch_x - 0.08, -s * 0.12 + clampf(lat_spd * 0.03, -0.24, 0.24), bank_z)
+
+		var is_strafing := absf(lat_spd) > absf(fwd_spd) * 1.15
+		if is_strafing:
+			# Crisp badminton chasse side-shuffle!
+			var spread := absf(s) * 0.56
+			l_leg_rot = Vector3(s * 0.22, 0.0, -0.10 - spread * 0.55)
+			r_leg_rot = Vector3(-s * 0.22, 0.0, 0.10 + spread * 0.55)
+		else:
+			var stride_dir := 1.0 if fwd_spd >= -0.2 else -0.75
+			l_leg_rot = Vector3(s * 0.92 * stride_dir, 0.0, -0.05)
+			r_leg_rot = Vector3(-s * 0.92 * stride_dir, 0.0, 0.05)
+
+		l_hand_pos = Vector3(-0.36, 0.60 + hop, -0.10 - s * 0.18)
+		r_hand_pos = Vector3(0.36, 0.68 + hop, -0.20 + s * 0.12)
+		racket_rot = Vector3(-0.46 + s * 0.16, 0.22, -0.28 + bank_z * 0.5)
 	else:
-		var b := sin(t * 4.0) * 0.02
-		rig_scale = Vector3(1.0 + b, 1.0 - b, 1.0 + b) * CHARACTER_SCALE
-		torso_rot = Vector3(-0.08, 0.0, 0.0)
-		r_hand_pos = Vector3(0.34, 0.66 + breath * 0.025, -0.20)
-		racket_rot = Vector3(-0.42 + breath * 0.06, 0.20, -0.26)
+		# Athletic badminton split-step ready stance (active knees, racket held front-up!)
+		var split_b := absf(sin(t * 4.4)) * 0.024
+		rig_scale = Vector3(1.0 + split_b * 0.7, 1.0 - split_b, 1.0 + split_b * 0.7) * CHARACTER_SCALE
+		torso_rot = Vector3(-0.10 + breath * 0.02, 0.0, 0.0)
+		l_hand_pos = Vector3(-0.34, 0.60 + breath * 0.022, -0.14)
+		r_hand_pos = Vector3(0.34, 0.68 + breath * 0.025, -0.22)
+		racket_rot = Vector3(-0.42 + breath * 0.06, 0.22, -0.26)
+		l_leg_rot = Vector3(0.06, 0.0, -0.07)
+		r_leg_rot = Vector3(-0.06, 0.0, 0.07)
+
+	# Landing squash & jump takeoff stretch secondary motion!
+	if _land_squash > 0.001:
+		var sq := _land_squash
+		rig_scale.x *= (1.0 + sq * 0.22)
+		rig_scale.z *= (1.0 + sq * 0.22)
+		rig_scale.y *= (1.0 - sq * 0.20)
+		rig_y_off -= sq * 0.06
+	if _takeoff_stretch > 0.001:
+		var st := _takeoff_stretch
+		rig_scale.x *= (1.0 - st * 0.12)
+		rig_scale.z *= (1.0 - st * 0.12)
+		rig_scale.y *= (1.0 + st * 0.16)
+
+	# Live Shuttlecock Gaze Tracking for HeadPivot!
+	if not showcase_pose and _has_gaze_target and _swing_state != SwingState.SKILL_CHARGE and _swing_state != SwingState.SKILL_WINDUP and _emote_state == 0:
+		var lg := _visual_root.to_local(_gaze_world_target) - Vector3(0.0, 1.0, 0.0)
+		var gyaw := clampf(atan2(-lg.x, -lg.z), -0.58, 0.58)
+		var gpitch := clampf(atan2(lg.y, maxf(0.6, Vector2(lg.x, lg.z).length())), -0.26, 0.50)
+		head_rot = Vector3(gpitch, gyaw, -torso_rot.z * 0.45)
+
+	# Coherent neck attachment: HeadPivot follows TorsoPivot lean organically!
+	var neck_delta := Basis.from_euler(torso_rot) * Vector3(0.0, 0.54, 0.0) - Vector3(0.0, 0.54, 0.0)
+	var head_pos := Vector3(0.0, 0.99, 0.0) + neck_delta
 
 	_set_expression(want_action)
 	_chibi_rig.scale = _chibi_rig.scale.lerp(rig_scale, k)
+	_chibi_rig.position.y = lerpf(_chibi_rig.position.y, rig_y_off, k)
 	if _head_pivot != null:
+		_head_pivot.position = _head_pivot.position.lerp(head_pos, k)
 		_head_pivot.rotation = _head_pivot.rotation.lerp(head_rot, k)
 	if _torso_pivot != null:
 		_torso_pivot.rotation = _torso_pivot.rotation.lerp(torso_rot, k)
@@ -456,23 +831,224 @@ func _animate_chibi(dt: float, speed_abs: float, showcase_pose: bool = false) ->
 
 
 func reset_to(pos: Vector3) -> void:
-	global_position = pos
+	if is_inside_tree():
+		global_position = pos
+	else:
+		position = pos
 	vel_xz = Vector2.ZERO
+	_prev_vel_xz = Vector2.ZERO
+	_accel_bank = Vector2.ZERO
 	vel_y = 0.0
 	is_grounded = true
 	hit_cooldown = 0.0
+	dash_cooldown = 0.0
+	_dash_timer = 0.0
+	_dash_vel = Vector2.ZERO
 	_swing_state = SwingState.NONE
 	_swing_elapsed = 0.0
+	_swing_skill_id = &""
+	_skill_windup_prog = 0.0
+	_jump_buffer = 0.0
+	_shot_buffer_timer = 0.0
 	_lunge_timer = 0.0
 	_lunge_vel = Vector2.ZERO
+	_land_squash = 0.0
+	_takeoff_stretch = 0.0
+	_emote_state = 0
+	_emote_time = 0.0
+	clear_combat_statuses()
 	_in_match_sim = true
 	_visual_root.rotation = Vector3(0.0, 0.0 if team == 0 else PI, 0.0)
-	_animate_chibi(1.0, 0.0, false)
+	_animate_chibi(1.0, Vector2.ZERO, false)
+
+
+func enter_skill_cinematic(aim_world: Vector2, has_aim: bool, shuttle: Shuttlecock) -> void:
+	# Dramatic Hero Ultimate Pose tailored to each Hero's unique archetype!
+	var sk := get_hero_skill_cfg()
+	var sid: StringName = sk["skill_id"]
+	_swing_state = SwingState.SKILL_CHARGE
+	_swing_elapsed = 0.0
+	_swing_kind = &"smash"
+	_swing_skill_id = sid
+	_swing_aim_world = aim_world
+	_swing_has_aim = has_aim
+	_swing_is_jump_smash = sid != &"dragon_thunder"
+	_swing_backhand = false
+	_swing_is_lunge = false
+	_swing_is_low = false
+	_lunge_timer = 0.0
+	vel_xz = Vector2.ZERO
+	last_blink_origin = global_position
+
+	if sid == &"dragon_thunder":
+		# Super-Saiyan Dragon Overdrive Transformation right on the spot!
+		global_position.y = maxf(global_position.y, 0.35)
+		is_grounded = false
+		vel_y = 1.6
+	elif sid == &"plasma_zigzag" and shuttle != null and shuttle.active_in_flight:
+		# THUNDER BLINK: Instant Lightning Teleport across the entire court right onto the shuttle (strictly behind net!)
+		var tx := clampf(shuttle.global_position.x, -4.1, 4.1)
+		var tz := clampf(shuttle.global_position.z + (0.48 if team == 0 else -0.48), 0.64 if team == 0 else -6.65, 6.65 if team == 0 else -0.64)
+		global_position = Vector3(tx, clampf(maxf(0.45, shuttle.global_position.y - 1.15), 0.45, 1.45), tz)
+		is_grounded = false
+		vel_y = 1.4
+	elif sid == &"imperial_phoenix" and shuttle != null and shuttle.active_in_flight:
+		# PHOENIX REBIRTH: Miracle floor-rescue dive right beneath even a 12cm-high shuttle (strictly behind net!)
+		var target_pos := Vector3(shuttle.global_position.x, global_position.y, shuttle.global_position.z)
+		var delta_xz := Vector2(target_pos.x - global_position.x, target_pos.z - global_position.z)
+		if delta_xz.length() > 0.45:
+			var step := delta_xz.normalized() * minf(delta_xz.length() - 0.35, 4.2)
+			global_position.x = clampf(global_position.x + step.x, -4.2, 4.2)
+			global_position.z = clampf(global_position.z + step.y, 0.64 if team == 0 else -6.65, 6.65 if team == 0 else -0.64)
+		global_position.y = clampf(maxf(0.30, shuttle.global_position.y - 0.50), 0.30, 1.35)
+		dash_cooldown = 0.0
+		is_grounded = false
+		vel_y = 1.8
+	elif shuttle != null and shuttle.active_in_flight:
+		var target_pos := Vector3(shuttle.global_position.x, global_position.y, shuttle.global_position.z)
+		var delta_xz := Vector2(target_pos.x - global_position.x, target_pos.z - global_position.z)
+		if delta_xz.length() > 0.55:
+			var step := delta_xz.normalized() * minf(delta_xz.length() - 0.42, 2.55)
+			global_position.x = clampf(global_position.x + step.x, -4.2, 4.2)
+			global_position.z = clampf(global_position.z + step.y, 0.64 if team == 0 else -6.65, 6.65 if team == 0 else -0.64)
+		global_position.y = clampf(maxf(global_position.y, shuttle.global_position.y - 1.30), 0.72, 1.55)
+		is_grounded = false
+		vel_y = 1.4
+	else:
+		global_position.y = maxf(global_position.y, 0.95)
+		is_grounded = false
+		vel_y = 1.2
+
+	set_aura_state(2.1, sk["primary_color"] as Color)
+	_animate_chibi(0.5, Vector2.ZERO, false)
+
+
+func exit_skill_cinematic() -> void:
+	# Cleanly release Hero from SKILL_CHARGE / SKILL_WINDUP (CRITICAL for Iron Ren Overdrive & aborted cut-ins!)
+	if _swing_state == SwingState.SKILL_CHARGE or _swing_state == SwingState.SKILL_WINDUP:
+		_swing_state = SwingState.NONE
+		_swing_elapsed = 0.0
+		_swing_skill_id = &""
+		_skill_windup_prog = 0.0
+	var want_aura := 1.45 if _overdrive_timer > 0.0 else (0.52 if skill_ready else 0.0)
+	var want_col := Color(1.0, 0.84, 0.16) if _overdrive_timer > 0.0 else _aura_color
+	set_aura_state(want_aura, want_col)
+
+
+func step_skill_charge_visual(real_dt: float) -> void:
+	_anim_time += real_dt
+	_animate_chibi(real_dt, Vector2.ZERO, false)
+	var sh_sc := clampf(1.0 - global_position.y * 0.14, 0.45, 1.0)
+	_shadow_disc.position.y = -global_position.y + 0.016
+	_shadow_disc.scale = Vector3(sh_sc, 1.0, sh_sc)
+	_selection_ring.position.y = -global_position.y + 0.022
+	if _skill_ready_ring != null:
+		_skill_ready_ring.position.y = -global_position.y + 0.030
+
+
+func enter_skill_windup() -> void:
+	_swing_state = SwingState.SKILL_WINDUP
+	_skill_windup_prog = 0.0
+
+
+func step_skill_windup_visual(real_dt: float, progress: float) -> void:
+	_anim_time += real_dt
+	_skill_windup_prog = clampf(progress, 0.0, 1.0)
+	_animate_chibi(real_dt, Vector2.ZERO, false)
+	var sh_sc := clampf(1.0 - global_position.y * 0.14, 0.45, 1.0)
+	_shadow_disc.position.y = -global_position.y + 0.016
+	_shadow_disc.scale = Vector3(sh_sc, 1.0, sh_sc)
+	_selection_ring.position.y = -global_position.y + 0.022
+
+
+func execute_skill_strike(shuttle: Shuttlecock, mode: MatchModeData, rules: MatchRules) -> void:
+	var sk := get_hero_skill_cfg()
+	var skill_id: StringName = sk["skill_id"]
+	var drag_sc: float = float(sk["drag_scale"])
+	var tf: float = float(sk["flight_time"])
+	var curve_ax: float = float(sk["curve_accel_x"])
+	var p_brake_t: float = float(sk.get("phantom_brake_time", -1.0))
+	var p_brake_d: float = float(sk.get("phantom_brake_drag", 1.0))
+	var zigzag_t: float = float(sk.get("zigzag_flip_time", -1.0))
+	var grav_t: float = float(sk.get("gravity_boost_time", -1.0))
+	var grav_m: float = float(sk.get("gravity_boost_mult", 1.0))
+	var net_m: float = float(sk.get("net_margin", 0.14))
+
+	var fwd_z := -1.0 if team == 0 else 1.0
+	var rally_w := mode.get_rally_half_width()
+	var tx: float
+	var tz: float
+	var tz_min := float(sk["target_z_min"])
+	var tz_max := float(sk["target_z_max"])
+	if is_human and _swing_has_aim:
+		tx = clampf(_swing_aim_world.x, -rally_w * 0.92, rally_w * 0.92)
+		if team == 0:
+			tz = clampf(_swing_aim_world.y, tz_min, tz_max)
+		else:
+			tz = clampf(_swing_aim_world.y, absf(tz_max), absf(tz_min))
+	else:
+		var cross := -signf(global_position.x) if absf(global_position.x) > 0.45 else (1.0 if randf() < 0.5 else -1.0)
+		tx = cross * randf_range(rally_w * 0.45, rally_w * 0.86)
+		tz = fwd_z * randf_range(absf(tz_max), absf(tz_min))
+
+	if absf(curve_ax) > 0.1:
+		var curve_sign := 1.0 if tx >= global_position.x else -1.0
+		if zigzag_t >= 0.0:
+			# Zigzag fakes AWAY first, then snaps sharply TOWARD the aimed corner after polarity flip!
+			curve_sign = -curve_sign
+		curve_ax = absf(curve_ax) * curve_sign
+
+	var contact_pos := shuttle.global_position if shuttle != null else (global_position + Vector3(0.0, 1.6, fwd_z * 0.4))
+	contact_pos.y = maxf(contact_pos.y, 1.80)
+	# Strictly keep strike origin on striker's half of the net so NO skill can ever self-fault on Z=0!
+	if team == 0:
+		contact_pos.z = maxf(contact_pos.z, 0.46)
+	else:
+		contact_pos.z = minf(contact_pos.z, -0.46)
+	contact_pos.x = clampf(contact_pos.x, -rally_w - 0.45, rally_w + 0.45)
+	if shuttle != null:
+		shuttle.global_position = contact_pos
+
+	var solved := ShuttleSolver.solve_guaranteed_skill_velocity(
+		contact_pos,
+		Vector2(tx, tz),
+		tf,
+		_physics,
+		mode,
+		drag_sc,
+		curve_ax,
+		p_brake_t,
+		p_brake_d,
+		zigzag_t,
+		grav_t,
+		grav_m,
+		net_m,
+		skill_id == &"phantom_mirage"
+	)
+	var v: Vector3 = solved["vel"]
+	p_brake_t = float(solved["phantom_brake_time"])
+
+	_swing_state = SwingState.FOLLOW
+	_swing_elapsed = 0.0
+	_swing_kind = &"smash"
+	hit_cooldown = _physics.hit_cooldown
+	set_aura_state(1.45 if _overdrive_timer > 0.0 else 0.0, Color(1.0, 0.84, 0.16) if _overdrive_timer > 0.0 else _aura_color)
+
+	shuttle_struck.emit(self, contact_pos, v, &"smash", drag_sc, true, skill_id, curve_ax, p_brake_t, p_brake_d, true, str(sk["title"]) + "!", zigzag_t, grav_t, grav_m)
+	# Nova Sora: Arm Real Spatial Black-Hole Portal Warp! Shuttle vanishes into Entry Portal and slams out of shifted Exit Portal!
+	if skill_id == &"gravity_nova" and shuttle != null:
+		var shift_dir := -1.0 if tx >= 0.0 else 1.0
+		var exit_x := clampf(tx + shift_dir * randf_range(1.35, 2.05), -(rally_w - 0.35), rally_w - 0.35)
+		var exit_z := clampf(tz, -5.5 if fwd_z < 0.0 else 1.9, -1.9 if fwd_z < 0.0 else 5.5)
+		shuttle.arm_spatial_warp(0.22, Vector3(exit_x, 3.35, exit_z))
 
 
 func step_settle(dt: float) -> void:
-	# Smoothly finish falling & follow-through animation during point celebration so nobody freezes mid-air!
 	_anim_time += dt
+	_emote_time += dt
+	_land_squash = maxf(0.0, _land_squash - dt * 5.2)
+	_takeoff_stretch = maxf(0.0, _takeoff_stretch - dt * 6.5)
+
 	if not is_grounded:
 		vel_y -= _physics.player_gravity * dt
 		global_position.y += vel_y * dt
@@ -480,7 +1056,8 @@ func step_settle(dt: float) -> void:
 			global_position.y = 0.0
 			vel_y = 0.0
 			is_grounded = true
-			landed.emit(self)
+			_land_squash = 0.72
+			landed.emit(self, global_position)
 	vel_xz = vel_xz.lerp(Vector2.ZERO, 1.0 - exp(-10.0 * dt))
 	global_position.x += vel_xz.x * dt
 	global_position.z += vel_xz.y * dt
@@ -488,7 +1065,11 @@ func step_settle(dt: float) -> void:
 	_shadow_disc.position.y = -global_position.y + 0.016
 	_shadow_disc.scale = Vector3(sh_sc, 1.0, sh_sc)
 	_selection_ring.position.y = -global_position.y + 0.022
-	_animate_chibi(dt, vel_xz.length(), false)
+	if _skill_ready_ring != null:
+		_skill_ready_ring.visible = false
+	if _smash_cue_ring != null:
+		_smash_cue_ring.visible = false
+	_animate_chibi(dt, Vector2.ZERO, false)
 
 
 func step_simulation(
@@ -500,68 +1081,187 @@ func step_simulation(
 	is_server: bool
 ) -> void:
 	_in_match_sim = true
+	_emote_state = 0
 	_anim_time += dt
 	hit_cooldown = maxf(0.0, hit_cooldown - dt)
+	dash_cooldown = maxf(0.0, dash_cooldown - dt)
+	_chill_timer = maxf(0.0, _chill_timer - dt)
+	_overdrive_timer = maxf(0.0, _overdrive_timer - dt)
+	_dash_locked_timer = maxf(0.0, _dash_locked_timer - dt)
+	_time_slow_timer = maxf(0.0, _time_slow_timer - dt)
+	_haste_timer = maxf(0.0, _haste_timer - dt)
+	_jump_buffer = maxf(0.0, _jump_buffer - dt)
+	var prev_shot_buf := _shot_buffer_timer
+	_shot_buffer_timer = maxf(0.0, _shot_buffer_timer - dt)
+	_skill_hint_cd = maxf(0.0, _skill_hint_cd - dt)
+	if prev_shot_buf > 0.0 and _shot_buffer_timer <= 0.0 and _shot_buffer_is_skill:
+		_shot_buffer_is_skill = false
+		if is_local_viewer and skill_ready and _skill_hint_cd <= 0.0:
+			_skill_hint_cd = 1.25
+			var h_msg := "Chờ cầu bay sang sân bạn rồi bấm [Q]!" if (rules.last_hitter_team == team or (team == 0 and shuttle.global_position.z < -0.15) or (team == 1 and shuttle.global_position.z > 0.15)) else "Di chuyển lại gần cầu hơn rồi bấm [Q]!"
+			skill_blocked.emit(self, h_msg)
+	_land_squash = maxf(0.0, _land_squash - dt * 5.5)
+	_takeoff_stretch = maxf(0.0, _takeoff_stretch - dt * 7.0)
 
-	# Show live aim reticle on opponent's court for human player (subtle orange-gold glow when shuttle is smashable!)
-	if is_human and _aim_reticle != null:
-		_aim_reticle.visible = input.has_aim
-		if input.has_aim:
+	if shuttle != null:
+		_gaze_world_target = shuttle.global_position
+		_has_gaze_target = true
+
+	# Update Hero Skill Ready ambient ring & rim aura!
+	if _skill_ready_ring != null:
+		_skill_ready_ring.visible = skill_ready and _swing_state != SwingState.SKILL_CHARGE
+		if _skill_ready_ring.visible:
+			_skill_ready_ring.position.y = -global_position.y + 0.030
+			var sc := 1.0 + sin(_anim_time * 7.5) * 0.08
+			_skill_ready_ring.scale = Vector3(sc, 0.14, sc)
+	if _swing_state != SwingState.SKILL_CHARGE:
+		var want_aura := 1.45 if _overdrive_timer > 0.0 else (0.52 if skill_ready else 0.0)
+		var want_col := Color(1.0, 0.84, 0.16) if _overdrive_timer > 0.0 else _aura_color
+		if absf(_aura_strength - want_aura) > 0.01:
+			set_aura_state(want_aura, want_col)
+
+	# Show live aim reticle & Jump-Smash readiness cue for local viewer human player!
+	var dist_to_sh := Vector2(shuttle.global_position.x - global_position.x, shuttle.global_position.z - global_position.z).length()
+	var on_my_half := (team == 0 and shuttle.global_position.z > -0.35) or (team == 1 and shuttle.global_position.z < 0.35)
+	var smash_ready := rules.phase == MatchRules.Phase.RALLY and shuttle.active_in_flight and not shuttle.is_serve_toss and rules.last_hitter_team != team and shuttle.global_position.y >= 1.24 and on_my_half and dist_to_sh <= 3.3
+
+	if is_local_viewer and _smash_cue_ring != null:
+		_smash_cue_ring.visible = smash_ready and is_grounded
+		if _smash_cue_ring.visible:
+			_smash_cue_ring.position.y = -global_position.y + 0.026
+			var cs := 1.0 + sin(_anim_time * 13.0) * 0.10
+			_smash_cue_ring.scale = Vector3(cs, 0.12, cs)
+
+	if _aim_reticle != null:
+		_aim_reticle.visible = is_local_viewer and input.has_aim
+		if _aim_reticle.visible:
 			_aim_reticle.global_position = Vector3(input.aim_world.x, 0.028, input.aim_world.y)
-			var smash_ready := shuttle.active_in_flight and not shuttle.is_serve_toss and shuttle.global_position.y >= 1.28 and shuttle.global_position.z > -0.3
-			var pulse := 1.0 + sin(_anim_time * (11.0 if smash_ready else 4.0)) * (0.11 if smash_ready else 0.04)
+			var pulse := 1.0 + sin(_anim_time * (12.0 if smash_ready else 4.0)) * (0.12 if smash_ready else 0.04)
 			_aim_reticle.scale = Vector3(pulse, 1.0, pulse)
 			if _aim_reticle_mat != null:
-				_aim_reticle_mat.albedo_color = Color(1.0, 0.46, 0.12, 0.98) if smash_ready else Color(1.0, 0.90, 0.22, 0.94)
+				if skill_ready and smash_ready:
+					_aim_reticle_mat.albedo_color = Color(_aura_color.r * 1.5, _aura_color.g * 1.5, _aura_color.b * 1.5, 0.98)
+				else:
+					_aim_reticle_mat.albedo_color = Color(1.0, 0.46, 0.12, 0.98) if smash_ready else Color(1.0, 0.90, 0.22, 0.94)
 
-	# Pure manual JUMP action (Space on PC): jumps cleanly ONLY — never auto-swings!
-	if input.has_action(InputFrame.ACTION_JUMP) and is_grounded and _swing_state == SwingState.NONE:
-		vel_y = _physics.jump_velocity * 0.94
-		is_grounded = false
-		var d_jump := Vector2(shuttle.global_position.x - global_position.x, shuttle.global_position.z - global_position.z).length()
-		var smash_window := rules.phase == MatchRules.Phase.RALLY and shuttle.active_in_flight and not shuttle.is_serve_toss and d_jump <= 2.75 and shuttle.global_position.y >= 1.20
-		jumped.emit(self, global_position, smash_window)
-		if is_human and smash_window:
-			slowmo_requested.emit(0.58, 0.34, 1.25)
+	# Buffer Jump input (Space) so pressing slightly early before landing/swing-end never feels dropped!
+	if input.has_action(InputFrame.ACTION_JUMP):
+		_jump_buffer = 0.15
 
-	# Start swing ONLY on explicit strike click / shot input!
-	# When airborne (after pressing Space): LMB = manual JUMP SMASH, RMB = deceptive Jump Drop Slice!
+	if _jump_buffer > 0.0 and is_grounded and (_swing_state == SwingState.NONE or _swing_state == SwingState.FOLLOW):
+		if rules.phase != MatchRules.Phase.SERVE:
+			_jump_buffer = 0.0
+			if _swing_state == SwingState.FOLLOW:
+				_swing_state = SwingState.NONE
+			vel_y = _physics.jump_velocity * (1.22 if _overdrive_timer > 0.0 else 1.0)
+			is_grounded = false
+			_takeoff_stretch = 0.85
+
+			# Smart Jump-Intercept Assist: gently guide jump momentum toward an incoming overhead shuttle!
+			if rules.phase == MatchRules.Phase.RALLY and shuttle.active_in_flight and not shuttle.is_serve_toss and rules.last_hitter_team != team:
+				var intercept_pos := shuttle.global_position + shuttle.velocity * 0.18
+				var to_int := Vector2(intercept_pos.x - global_position.x, intercept_pos.z - global_position.z)
+				var d_int := to_int.length()
+				if d_int > 0.25 and d_int <= 3.15 and shuttle.global_position.y >= 1.12:
+					var assist_spd := minf(d_int * 2.1, 3.8)
+					vel_xz = vel_xz.lerp(to_int.normalized() * assist_spd + input.move_xz * 2.6, 0.55)
+
+			var smash_win := rules.phase == MatchRules.Phase.RALLY and shuttle.active_in_flight and not shuttle.is_serve_toss and dist_to_sh <= 3.25 and shuttle.global_position.y >= 1.18
+			jumped.emit(self, global_position, smash_win)
+			if is_human and smash_win:
+				slowmo_requested.emit(0.56, 0.36, 1.15)
+
+	# Buffer explicit strike / Ultimate Skill inputs using _physics.hit_buffer_window!
 	var want_shot: StringName = &""
-	var manual_air_strike := false
-	if input.has_action(InputFrame.ACTION_SMASH):
+	var want_skill := false
+	if input.has_action(InputFrame.ACTION_SKILL):
+		if skill_ready and rules.phase == MatchRules.Phase.RALLY:
+			want_skill = true
+			want_shot = &"smash"
+		elif is_local_viewer and _skill_hint_cd <= 0.0:
+			_skill_hint_cd = 1.15
+			if not skill_ready:
+				skill_blocked.emit(self, "Nộ chưa đầy 100% — đánh cầu để nạp Tuyệt Kỹ!")
+			elif rules.phase == MatchRules.Phase.SERVE:
+				skill_blocked.emit(self, "Hãy phát cầu trước — Tuyệt Kỹ dùng trong pha đánh cầu!")
+	elif input.has_action(InputFrame.ACTION_SMASH):
 		want_shot = &"smash"
 	elif input.has_action(InputFrame.ACTION_DROP):
 		want_shot = &"drop"
-		manual_air_strike = not is_grounded
 	elif input.has_action(InputFrame.ACTION_CLEAR):
-		if not is_grounded:
-			want_shot = &"smash"
-			manual_air_strike = true
-		else:
-			want_shot = &"clear"
+		want_shot = &"smash" if not is_grounded else &"clear"
 
-	if want_shot != &"" and _swing_state == SwingState.NONE and hit_cooldown <= 0.0:
-		if rules.phase == MatchRules.Phase.SERVE and is_server:
-			_begin_serve_toss(want_shot, input, shuttle)
+	# Never buffer non-server swings while waiting for opponent to serve (prevents frame-1 whiff!)
+	if want_shot != &"" and not (rules.phase == MatchRules.Phase.SERVE and not is_server):
+		_shot_buffer_timer = 0.34 if want_skill else _physics.hit_buffer_window
+		_shot_buffer_kind = want_shot
+		_shot_buffer_aim = input.aim_world
+		_shot_buffer_has_aim = input.has_aim
+		_shot_buffer_is_skill = want_skill
+
+	# Consume buffered shot / Ultimate Skill as soon as legal!
+	if _shot_buffer_timer > 0.0 and _swing_state == SwingState.NONE and hit_cooldown <= 0.0:
+		if _shot_buffer_is_skill and skill_ready and rules.phase == MatchRules.Phase.RALLY:
+			if _can_trigger_skill(shuttle, mode, rules):
+				_shot_buffer_timer = 0.0
+				_shot_buffer_is_skill = false
+				skill_triggered.emit(self, get_hero_skill_cfg(), _shot_buffer_aim, _shot_buffer_has_aim)
+				return
+		elif rules.phase == MatchRules.Phase.SERVE and is_server:
+			_shot_buffer_timer = 0.0
+			_begin_serve_toss(_shot_buffer_kind, _shot_buffer_aim, _shot_buffer_has_aim, shuttle)
 		elif rules.phase == MatchRules.Phase.RALLY:
-			_begin_rally_swing(want_shot, input, shuttle, manual_air_strike)
+			var manual_air := (not is_grounded) and (_shot_buffer_kind == &"smash" or _shot_buffer_kind == &"drop")
+			_shot_buffer_timer = 0.0
+			_begin_rally_swing(_shot_buffer_kind, _shot_buffer_aim, _shot_buffer_has_aim, shuttle, manual_air)
 
-	# Movement (or active physical step-in lunge toward shuttle!)
-	if _lunge_timer > 0.0:
+	# Athletic Quick-Step Dash / Diving Lunge (Left Shift on PC, DASH on Mobile)!
+	if input.has_action(InputFrame.ACTION_DASH) and dash_cooldown <= 0.0 and _dash_locked_timer <= 0.0 and is_grounded and rules.phase == MatchRules.Phase.RALLY and _swing_state != SwingState.SKILL_CHARGE and _swing_state != SwingState.SKILL_WINDUP:
+		var dash_dir := input.move_xz
+		if dash_dir.length_squared() < 0.04 and shuttle != null and shuttle.active_in_flight:
+			var to_land := Vector2(shuttle.predicted_landing.x - global_position.x, shuttle.predicted_landing.z - global_position.z)
+			if to_land.length() > 0.2:
+				dash_dir = to_land.normalized()
+		if dash_dir.length_squared() >= 0.04:
+			dash_dir = dash_dir.normalized()
+			_dash_timer = 0.16
+			_dash_vel = dash_dir * (19.6 if _overdrive_timer > 0.0 else 17.2)
+			dash_cooldown = 0.30 if _overdrive_timer > 0.0 else 0.65
+			_takeoff_stretch = 0.45
+			dashed.emit(self, global_position, Vector3(dash_dir.x, 0.0, dash_dir.y))
+
+	# Movement (BWF Law 9.1.3: server keeps feet planted during serve toss motion!)
+	if rules.phase == MatchRules.Phase.SERVE and is_server and _swing_state == SwingState.SERVE_TOSS:
+		vel_xz = Vector2.ZERO
+	elif _dash_timer > 0.0:
+		_dash_timer = maxf(0.0, _dash_timer - dt)
+		vel_xz = _dash_vel
+	elif _lunge_timer > 0.0:
 		_lunge_timer = maxf(0.0, _lunge_timer - dt)
 		vel_xz = _lunge_vel
 	else:
 		var mv := input.move_xz
 		if mv.length() > 1.0:
 			mv = mv.normalized()
-		var target_vel := mv * _physics.move_speed
-		var accel := 26.0 if is_grounded else 13.0
+		var chill_mult := 0.70 if _chill_timer > 0.0 else 1.0
+		var time_mult := 0.60 if _time_slow_timer > 0.0 else 1.0
+		var od_mult := 1.30 if _overdrive_timer > 0.0 else 1.0
+		var haste_mult := 1.14 if _haste_timer > 0.0 else 1.0
+		var focus_mult := 1.22 if focus_boost_active else 1.0
+		var target_vel := mv * _physics.move_speed * chill_mult * time_mult * od_mult * haste_mult * focus_mult + _external_push_xz
+		_external_push_xz = _external_push_xz.lerp(Vector2.ZERO, 1.0 - exp(-12.0 * dt))
+		var accel := 28.0 if is_grounded else 15.0
 		vel_xz = vel_xz.lerp(target_vel, 1.0 - exp(-accel * dt))
+
+	# Smooth lateral acceleration banking for lifelike lean-into-turns!
+	var raw_acc := (vel_xz - _prev_vel_xz) / maxf(dt, 0.005)
+	_prev_vel_xz = vel_xz
+	_accel_bank = _accel_bank.lerp(raw_acc.limit_length(22.0), 1.0 - exp(-10.0 * dt))
 
 	var was_grounded := is_grounded
 	if not is_grounded:
-		# Subtle athletic hang-time near jump apex so timing your mid-air LMB smash click feels awesome!
-		var grav_mult := 0.68 if absf(vel_y) < 2.2 else 1.0
+		# Responsive athletic hang-time near jump apex so timing mid-air LMB/RMB/Skill feels super accurate!
+		var grav_mult := 0.54 if absf(vel_y) < 2.6 else 1.0
 		vel_y -= _physics.player_gravity * grav_mult * dt
 
 	global_position.x += vel_xz.x * dt
@@ -573,115 +1273,172 @@ func step_simulation(
 		vel_y = 0.0
 		is_grounded = true
 		if not was_grounded:
-			landed.emit(self)
+			_land_squash = 0.85
+			landed.emit(self, global_position)
 
-	var bound_x := mode.court_half_width + 0.85
-	var bound_z_far := mode.court_half_length + 0.85
-	var net_margin := 0.55
-	global_position.x = clampf(global_position.x, -bound_x, bound_x)
-	if team == 0:
-		global_position.z = clampf(global_position.z, net_margin, bound_z_far)
+	# Court boundaries:
+	# - During SERVE: STRICT official BWF Law 9/10/11 service/receiving court lock for ALL players (never step out of court or touch lines!)
+	# - During RALLY: full athletic chase area around court
+	if rules.phase == MatchRules.Phase.SERVE:
+		var sbox := rules.get_player_serve_box(team, role_index)
+		var cx := clampf(global_position.x, float(sbox["x_min"]), float(sbox["x_max"]))
+		var cz := clampf(global_position.z, float(sbox["z_min"]), float(sbox["z_max"]))
+		if absf(cx - global_position.x) > 0.0001:
+			vel_xz.x = 0.0
+		if absf(cz - global_position.z) > 0.0001:
+			vel_xz.y = 0.0
+		global_position.x = cx
+		global_position.z = cz
 	else:
-		global_position.z = clampf(global_position.z, -bound_z_far, -net_margin)
+		var bound_x := mode.court_half_width + 0.90
+		var bound_z_far := mode.court_half_length + 0.90
+		var net_margin := 0.56
+		global_position.x = clampf(global_position.x, -bound_x, bound_x)
+		if team == 0:
+			global_position.z = clampf(global_position.z, net_margin, bound_z_far)
+		else:
+			global_position.z = clampf(global_position.z, -bound_z_far, -net_margin)
 
 	var base_yaw := 0.0 if team == 0 else PI
-	var lean_yaw := base_yaw - clampf(vel_xz.x * 0.04, -0.35, 0.35) * (1.0 if team == 0 else -1.0)
-	_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, lean_yaw, 1.0 - exp(-14.0 * dt))
+	var forward_sign := 1.0 if team == 0 else -1.0
+	var lean_yaw := base_yaw - clampf(vel_xz.x * 0.045, -0.36, 0.36) * forward_sign
+	_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, lean_yaw, 1.0 - exp(-15.0 * dt))
 
 	var sh_sc := clampf(1.0 - global_position.y * 0.14, 0.45, 1.0)
 	_shadow_disc.position.y = -global_position.y + 0.016
 	_shadow_disc.scale = Vector3(sh_sc, 1.0, sh_sc)
 	_selection_ring.position.y = -global_position.y + 0.022
 
-	# Hold shuttle in left hand before serve toss starts
 	if rules.phase == MatchRules.Phase.SERVE and is_server and _swing_state == SwingState.NONE:
 		var fz := -1.0 if team == 0 else 1.0
-		shuttle.hold_at(global_position + Vector3(-0.22 * (1.0 if team == 0 else -1.0), 0.96, fz * 0.44))
+		shuttle.hold_at(global_position + Vector3(-0.22 * forward_sign, 0.96, fz * 0.44))
 
-	# Advance exact contact-frame swing state machine!
 	_step_swing_machine(dt, shuttle, mode, rules)
-	_animate_chibi(dt, vel_xz.length(), false)
+
+	var local_vel := Vector2(vel_xz.x * forward_sign, vel_xz.y * forward_sign)
+	_animate_chibi(dt, local_vel, false)
 
 
-func _begin_serve_toss(shot_kind: StringName, input: InputFrame, shuttle: Shuttlecock) -> void:
+func _can_trigger_skill(shuttle: Shuttlecock, mode: MatchModeData, rules: MatchRules) -> bool:
+	var sk := get_hero_skill_cfg()
+	var sid: StringName = sk["skill_id"]
+	# Iron Ren: DRAGON OVERDRIVE is an instant ANYTIME Super-Saiyan Transformation Buff (no shuttle proximity needed!)
+	if sid == &"dragon_thunder":
+		return rules.phase == MatchRules.Phase.RALLY and _overdrive_timer <= 0.0
+	if shuttle == null or not shuttle.active_in_flight or shuttle.is_serve_toss:
+		return false
+	if rules.last_hitter_team == team:
+		return false
+	if mode.is_doubles() and rules.is_serve_flight and team != rules.serving_team and role_index != rules.receiving_role:
+		return false
+	var on_my_half := (team == 0 and shuttle.global_position.z >= -0.15) or (team == 1 and shuttle.global_position.z <= 0.15)
+	if not on_my_half:
+		return false
+	var d_flat := Vector2(shuttle.global_position.x - global_position.x, shuttle.global_position.z - global_position.z).length()
+	# Volt Raiden: THUNDER BLINK global lightning teleport intercept from ANYWHERE on court (up to 9.5m!)
+	if sid == &"plasma_zigzag":
+		return d_flat <= 9.5 and shuttle.global_position.y >= 0.22
+	# Emperor Kuro: PHOENIX REBIRTH miracle floor-rescue even 12cm above the floor!
+	if sid == &"imperial_phoenix":
+		return d_flat <= 4.8 and shuttle.global_position.y >= 0.12
+	# Frost Yuki & Sakura Mei: generous terrain/time-domain cast radius
+	if sid == &"glacier_freeze" or sid == &"sakura_tempest":
+		return d_flat <= 4.35 and shuttle.global_position.y >= 0.35
+	return d_flat <= SKILL_TRIGGER_XZ and shuttle.global_position.y >= 0.35
+
+
+func _begin_serve_toss(shot_kind: StringName, aim_world: Vector2, has_aim: bool, shuttle: Shuttlecock) -> void:
 	_swing_state = SwingState.SERVE_TOSS
 	_swing_elapsed = 0.0
 	_swing_kind = &"drop" if shot_kind == &"drop" else &"clear"
-	_swing_aim_world = input.aim_world
-	_swing_has_aim = input.has_aim
+	_swing_aim_world = aim_world
+	_swing_has_aim = has_aim
 	_swing_backhand = false
 	_swing_is_jump_smash = false
-	# Toss shuttle gently off left hand so player visibly strikes it on the way down!
+	_swing_is_low = false
+	_swing_is_lunge = false
+	_swing_skill_id = &""
 	var fz := -1.0 if team == 0 else 1.0
 	shuttle.launch_serve_toss(Vector3(0.28 * (1.0 if team == 0 else -1.0), 1.95, fz * 0.26))
 	if is_human:
-		slowmo_requested.emit(0.62, 0.24, 0.30)
+		slowmo_requested.emit(0.65, 0.22, 0.28)
 
 
-func _begin_rally_swing(shot_kind: StringName, input: InputFrame, shuttle: Shuttlecock, manual_air_strike: bool = false) -> void:
+func _begin_rally_swing(shot_kind: StringName, aim_world: Vector2, has_aim: bool, shuttle: Shuttlecock, manual_air_strike: bool = false) -> void:
 	_swing_state = SwingState.WINDUP
 	_swing_elapsed = 0.0
 	_swing_kind = shot_kind
-	_swing_aim_world = input.aim_world
-	_swing_has_aim = input.has_aim
+	_swing_aim_world = aim_world
+	_swing_has_aim = has_aim
 	_swing_is_jump_smash = false
+	_swing_is_lunge = false
+	_swing_skill_id = &""
 
-	# Determine Forehand (right) vs Backhand (left) relative to player facing!
 	var local_sh := to_local(shuttle.global_position)
 	var forward_sign := 1.0 if team == 0 else -1.0
-	_swing_backhand = (local_sh.x * forward_sign) < -0.15
+	_swing_backhand = (local_sh.x * forward_sign) < -0.14
+	_swing_is_low = is_grounded and shuttle.global_position.y < 1.15
 	_contact_local_target = Vector3(
-		clampf(local_sh.x * forward_sign, -0.48, 0.48),
-		clampf(shuttle.global_position.y - global_position.y, 0.45, 1.38),
-		clampf(local_sh.z * forward_sign, -0.52, -0.22)
+		clampf(local_sh.x * forward_sign, -0.50, 0.50),
+		clampf(shuttle.global_position.y - global_position.y, 0.40, 1.42),
+		clampf(local_sh.z * forward_sign, -0.54, -0.22)
 	)
 
 	var d_vec := Vector2(shuttle.global_position.x - global_position.x, shuttle.global_position.z - global_position.z)
 	var d_flat := d_vec.length()
 
-	# If player manually jumped (Space) and clicked LMB in mid-air -> snappy instant-whip JUMP SMASH!
+	# Manual mid-air Jump Smash (Space -> LMB) with generous active contact window!
 	if manual_air_strike and shot_kind == &"smash":
 		_swing_is_jump_smash = true
-		_swing_windup_dur = 0.048 if global_position.y >= 0.35 else 0.072
-		if shuttle.active_in_flight and d_flat > PHYSICAL_REACH_XZ * 0.78 and d_flat <= LUNGE_MAX_XZ + 0.22:
-			var step_dist := maxf(0.0, d_flat - 0.52)
-			_lunge_timer = _swing_windup_dur
-			_lunge_vel = d_vec.normalized() * (step_dist / _swing_windup_dur)
+		_swing_windup_dur = 0.040 if global_position.y >= 0.30 else 0.058
+		_swing_active_dur = SWING_ACTIVE_AIR
+		if shuttle.active_in_flight and d_flat > PHYSICAL_REACH_XZ * 0.72 and d_flat <= LUNGE_MAX_XZ + 0.28:
+			var step_dist := maxf(0.0, d_flat - 0.58)
+			var spd := clampf(step_dist / 0.11, 3.5, MAX_LUNGE_SPEED)
+			_lunge_timer = clampf(step_dist / spd, 0.05, 0.12)
+			_lunge_vel = d_vec.normalized() * spd
 		return
 
-	# Manual mid-air Jump Drop slice (Space -> RMB)
+	# Manual mid-air Jump Drop Slice (Space -> RMB)
 	if manual_air_strike and shot_kind == &"drop":
-		_swing_windup_dur = 0.048
+		_swing_windup_dur = 0.042
+		_swing_active_dur = SWING_ACTIVE_AIR
 		return
 
-	# If shuttle is within lunge range, physically step/leap right up to it so racket collides dead-center with cork!
-	var smash_range := LUNGE_MAX_XZ + (0.20 if shot_kind == &"smash" else 0.0)
-	if shuttle.active_in_flight and d_flat > PHYSICAL_REACH_XZ * 0.78 and d_flat <= smash_range:
-		var step_dist := maxf(0.0, d_flat - 0.56)
-		var step_dur := SWING_WINDUP_SMASH if shot_kind == &"smash" else 0.10
-		_lunge_timer = step_dur
-		_lunge_vel = d_vec.normalized() * (step_dist / step_dur)
+	# Controlled athletic step-in lunge (bounded speed <= MAX_LUNGE_SPEED so never teleports!)
+	var smash_range := LUNGE_MAX_XZ + (0.22 if shot_kind == &"smash" else 0.0)
+	if shuttle.active_in_flight and d_flat > PHYSICAL_REACH_XZ * 0.74 and d_flat <= smash_range:
+		var step_dist := maxf(0.0, d_flat - 0.58)
+		var spd := clampf(step_dist / 0.11, 4.0, MAX_LUNGE_SPEED)
+		_lunge_timer = clampf(step_dist / spd, 0.06, 0.14)
+		_lunge_vel = d_vec.normalized() * spd
+		if is_grounded and step_dist >= 0.48:
+			_swing_is_lunge = true
+			lunged.emit(self, global_position, Vector3(_lunge_vel.x, 0.0, _lunge_vel.y).normalized())
 
 	# Auto-leap Jump Smash path (used by AI bots & Mobile 1-tap SMASH pad)
-	if shot_kind == &"smash" and shuttle.active_in_flight and d_flat <= smash_range and shuttle.global_position.y >= 1.25:
-		var high_overhead := shuttle.global_position.y >= 1.55
-		_swing_windup_dur = SWING_WINDUP_SMASH if high_overhead else 0.085
+	if shot_kind == &"smash" and shuttle.active_in_flight and d_flat <= smash_range and shuttle.global_position.y >= 1.24:
+		var high_overhead := shuttle.global_position.y >= 1.52
+		_swing_windup_dur = SWING_WINDUP_SMASH if high_overhead else 0.074
+		_swing_active_dur = SWING_ACTIVE_AIR
 		_swing_is_jump_smash = true
 		if is_grounded:
-			vel_y = _physics.jump_velocity * (1.18 if high_overhead else 0.74)
+			vel_y = _physics.jump_velocity * (1.08 if high_overhead else 0.76)
 			is_grounded = false
+			_takeoff_stretch = 0.85
 		jump_smash_launched.emit(self, global_position)
 		if is_human:
 			if high_overhead:
-				slowmo_requested.emit(0.28, 0.44, 1.45)
+				slowmo_requested.emit(0.32, 0.40, 1.35)
 			else:
-				slowmo_requested.emit(0.34, 0.28, 1.05)
+				slowmo_requested.emit(0.40, 0.26, 0.95)
 	else:
 		_swing_windup_dur = SWING_WINDUP_NORMAL
+		_swing_active_dur = SWING_ACTIVE_NORMAL
 
 
 func _step_swing_machine(dt: float, shuttle: Shuttlecock, mode: MatchModeData, rules: MatchRules) -> void:
-	if _swing_state == SwingState.NONE:
+	if _swing_state == SwingState.NONE or _swing_state == SwingState.SKILL_CHARGE or _swing_state == SwingState.SKILL_WINDUP:
 		return
 
 	_swing_elapsed += dt
@@ -695,20 +1452,38 @@ func _step_swing_machine(dt: float, shuttle: Shuttlecock, mode: MatchModeData, r
 		return
 
 	if _swing_state == SwingState.WINDUP:
-		# Track shuttle smoothly into exact contact point right before strings meet cork!
-		if shuttle.active_in_flight:
-			var local_sh := to_local(shuttle.global_position)
-			var fs := 1.0 if team == 0 else -1.0
-			_contact_local_target = Vector3(
-				clampf(local_sh.x * fs, -0.48, 0.48),
-				clampf(shuttle.global_position.y - global_position.y, 0.45, 1.38),
-				clampf(local_sh.z * fs, -0.52, -0.22)
-			)
-		if _swing_elapsed >= _swing_windup_dur:
-			_try_rally_contact(shuttle, mode, rules)
+		_track_shuttle_target(shuttle)
+		# Early sweet-spot catch right at late windup if shuttle is already dead inside racket arc!
+		if _swing_elapsed >= _swing_windup_dur * 0.65 and _check_contact_hit(shuttle, mode, rules):
+			_execute_rally_contact(shuttle, mode, rules)
 			_swing_state = SwingState.FOLLOW
 			_swing_elapsed = 0.0
 			hit_cooldown = _physics.hit_cooldown
+			return
+		if _swing_elapsed >= _swing_windup_dur:
+			_swing_state = SwingState.ACTIVE_SWEEP
+			_swing_elapsed = 0.0
+			if _check_contact_hit(shuttle, mode, rules):
+				_execute_rally_contact(shuttle, mode, rules)
+				_swing_state = SwingState.FOLLOW
+				_swing_elapsed = 0.0
+				hit_cooldown = _physics.hit_cooldown
+		return
+
+	if _swing_state == SwingState.ACTIVE_SWEEP:
+		_track_shuttle_target(shuttle)
+		# Multi-frame continuous swept contact check across the active racket sweep!
+		if _check_contact_hit(shuttle, mode, rules):
+			_execute_rally_contact(shuttle, mode, rules)
+			_swing_state = SwingState.FOLLOW
+			_swing_elapsed = 0.0
+			hit_cooldown = _physics.hit_cooldown
+			return
+		if _swing_elapsed >= _swing_active_dur:
+			swing_whiffed.emit(self)
+			_swing_state = SwingState.FOLLOW
+			_swing_elapsed = 0.0
+			hit_cooldown = _physics.hit_cooldown * 0.85
 		return
 
 	if _swing_state == SwingState.FOLLOW:
@@ -717,51 +1492,110 @@ func _step_swing_machine(dt: float, shuttle: Shuttlecock, mode: MatchModeData, r
 			_swing_elapsed = 0.0
 
 
+func _track_shuttle_target(shuttle: Shuttlecock) -> void:
+	if shuttle != null and shuttle.active_in_flight:
+		var local_sh := to_local(shuttle.global_position)
+		var fs := 1.0 if team == 0 else -1.0
+		_contact_local_target = Vector3(
+			clampf(local_sh.x * fs, -0.50, 0.50),
+			clampf(shuttle.global_position.y - global_position.y, 0.40, 1.42),
+			clampf(local_sh.z * fs, -0.54, -0.22)
+		)
+
+
+func _closest_point_on_segment(a: Vector3, b: Vector3, p: Vector3) -> Vector3:
+	var ab := b - a
+	var len_sq := ab.length_squared()
+	if len_sq < 0.00001:
+		return b
+	var t := clampf((p - a).dot(ab) / len_sq, 0.0, 1.0)
+	return a + ab * t
+
+
+func _check_contact_hit(shuttle: Shuttlecock, mode: MatchModeData, rules: MatchRules) -> bool:
+	if rules.phase != MatchRules.Phase.RALLY or shuttle == null or not shuttle.active_in_flight:
+		return false
+	if rules.last_hitter_team == team:
+		return false
+	if mode.is_doubles() and rules.is_serve_flight and team != rules.serving_team and role_index != rules.receiving_role:
+		return false
+
+	# Exact swept shuttle segment vs player's 3D strike cylinder (fixes fast-moving shuttle jump whiffs!)
+	var racket_center_y := global_position.y + (1.62 if not is_grounded else 1.10)
+	var strike_center := Vector3(global_position.x, racket_center_y, global_position.z)
+	var closest := _closest_point_on_segment(shuttle.prev_position, shuttle.global_position, strike_center)
+
+	var d_flat := Vector2(closest.x - global_position.x, closest.z - global_position.z).length()
+	var dy := absf(closest.y - racket_center_y)
+	var dash_bonus := 0.34 if _dash_timer > 0.0 else 0.0
+	var air_bonus_xz := 0.32 if (_swing_is_jump_smash or not is_grounded) else 0.0
+	var air_bonus_y := 0.44 if (_swing_is_jump_smash or not is_grounded) else 0.0
+	var max_xz := PHYSICAL_REACH_XZ + air_bonus_xz + dash_bonus
+	var max_y := PHYSICAL_REACH_Y + air_bonus_y
+	if d_flat <= max_xz and dy <= max_y:
+		_last_contact_d_flat = d_flat
+		_last_contact_dy = dy
+		return true
+	return false
+
+
 func _resolve_target_xz(mode: MatchModeData, rules: MatchRules, shot_kind: StringName, is_serve: bool) -> Vector2:
 	var fwd_z := -1.0 if team == 0 else 1.0
 	var rally_w := mode.get_rally_half_width()
 	var tx: float
 	var tz: float
 
-	if is_serve and not is_human and rules != null:
-		# Bots serve strictly inside the official BWF diagonal service box!
+	if is_serve and rules != null:
+		# Official symmetric diagonal service box for BOTH Team 0 & Team 1, PC & Mobile, 1v1 & 2v2!
 		var box := rules.get_valid_serve_box()
-		var margin_x := 0.32
-		var margin_z := 0.35
-		tx = randf_range(float(box["x_min"]) + margin_x, float(box["x_max"]) - margin_x)
+		var margin_x := 0.24 if is_human else 0.34
+		var margin_z := 0.28 if is_human else 0.36
+		var x_lo := float(box["x_min"]) + margin_x
+		var x_hi := float(box["x_max"]) - margin_x
 		var z_lo := float(box["z_min"]) + margin_z
 		var z_hi := float(box["z_max"]) - margin_z
-		if shot_kind == &"drop":
-			# Short legal serve just past the 1.98m short service line!
-			tz = (z_hi - randf_range(0.15, 0.70)) if team == 0 else (z_lo + randf_range(0.15, 0.70))
-		else:
-			# Deep legal serve inside singles (6.70m) or doubles (5.94m) back service line!
-			tz = (z_lo + randf_range(0.20, 0.85)) if team == 0 else (z_hi - randf_range(0.20, 0.85))
-		return Vector2(tx, tz)
 
-	if is_human and _swing_has_aim:
-		if is_serve:
-			# On serve, player's real mouse aim controls landing freely (can ace or fault if outside highlighted BWF box!)
-			tx = clampf(_swing_aim_world.x, -MatchModeData.DOUBLES_HALF_WIDTH * 0.96, MatchModeData.DOUBLES_HALF_WIDTH * 0.96)
+		if is_human and _swing_has_aim:
+			tx = clampf(_swing_aim_world.x, x_lo, x_hi)
 			var raw_sz := _swing_aim_world.y
 			if shot_kind == &"drop":
-				tz = clampf(raw_sz, -3.4, -1.65)
+				# Short serve: crisp front part of the valid diagonal service box!
+				if team == 0:
+					tz = clampf(raw_sz, maxf(z_lo, -3.55), z_hi)
+				else:
+					tz = clampf(raw_sz, z_lo, minf(z_hi, 3.55))
 			else:
-				tz = clampf(raw_sz, -MatchModeData.BACK_BOUNDARY_LINE * 0.96, -1.85)
+				# High/flick serve: full legal depth inside the valid diagonal service box!
+				tz = clampf(raw_sz, z_lo, z_hi)
 			return Vector2(tx, tz)
 
-		# Rally shot respects exact Singles (2.59m) vs Doubles (3.05m) sideline bounds!
-		tx = clampf(_swing_aim_world.x, -rally_w * 0.94, rally_w * 0.94)
-		var raw_z := _swing_aim_world.y
+		# Bot OR Mobile quick-tap serve (no manual swipe): clean tactical serve inside valid diagonal box!
+		tx = randf_range(x_lo, x_hi)
 		if shot_kind == &"drop":
-			tz = clampf(raw_z, -2.65, -1.05)
-		elif shot_kind == &"smash":
-			tz = clampf(raw_z, -5.5, -2.2)
+			tz = (z_hi - randf_range(0.16, 0.72)) if team == 0 else (z_lo + randf_range(0.16, 0.72))
 		else:
-			tz = clampf(minf(raw_z, -4.6), -mode.court_half_length * 0.94, -4.4)
+			tz = (z_lo + randf_range(0.22, 0.85)) if team == 0 else (z_hi - randf_range(0.22, 0.85))
 		return Vector2(tx, tz)
 
-	# Bot rally targeting strictly inside Singles (2.59m) vs Doubles (3.05m) sidelines!
+	if _swing_has_aim:
+		tx = clampf(_swing_aim_world.x, -rally_w * 0.94, rally_w * 0.94)
+		var raw_z := _swing_aim_world.y
+		if team == 0:
+			if shot_kind == &"drop":
+				tz = clampf(raw_z, -2.75, -1.05)
+			elif shot_kind == &"smash":
+				tz = clampf(raw_z, -5.6, -2.1)
+			else:
+				tz = clampf(minf(raw_z, -4.5), -mode.court_half_length * 0.94, -4.3)
+		else:
+			if shot_kind == &"drop":
+				tz = clampf(raw_z, 1.05, 2.75)
+			elif shot_kind == &"smash":
+				tz = clampf(raw_z, 2.1, 5.6)
+			else:
+				tz = clampf(maxf(raw_z, 4.5), 4.3, mode.court_half_length * 0.94)
+		return Vector2(tx, tz)
+
 	var cross := -signf(global_position.x) if absf(global_position.x) > 0.45 else (1.0 if randf() < 0.5 else -1.0)
 	tx = cross * randf_range(0.55, rally_w * 0.84)
 	if shot_kind == &"drop":
@@ -775,74 +1609,225 @@ func _resolve_target_xz(mode: MatchModeData, rules: MatchRules, shot_kind: Strin
 
 func _execute_serve_contact(shuttle: Shuttlecock, mode: MatchModeData, rules: MatchRules) -> void:
 	var target_xz := _resolve_target_xz(mode, rules, _swing_kind, true)
-	var tf := 0.82 if _swing_kind == &"drop" else 1.24
+	var tf := 0.84 if _swing_kind == &"drop" else 1.24
 	var contact_pos := shuttle.global_position
-	var v := ShuttleSolver.solve_shot_velocity(contact_pos, Vector3(target_xz.x, 0.16, target_xz.y), tf, _physics)
-	shuttle_struck.emit(self, contact_pos, v, _swing_kind, 1.0, false)
+	var margin := 0.20 if _swing_kind == &"drop" else 0.36
+	var v := ShuttleSolver.solve_guaranteed_serve_velocity(contact_pos, target_xz, tf, _physics, mode, rules, margin)
+	shuttle_struck.emit(self, contact_pos, v, _swing_kind, 1.0, false, &"", 0.0, -1.0, 1.0, false, "", -1.0, -1.0, 1.0)
 
 
-func _try_rally_contact(shuttle: Shuttlecock, mode: MatchModeData, rules: MatchRules) -> void:
-	if rules.phase != MatchRules.Phase.RALLY or not shuttle.active_in_flight:
-		swing_whiffed.emit(self)
-		return
-
-	# BWF Law 13.3.8: cannot double-hit shuttle your own team just struck!
-	if rules.last_hitter_team == team:
-		swing_whiffed.emit(self)
-		return
-
-	# BWF Law 11.4 (Doubles): on serve reception, only the diagonal receiver may return the serve!
-	if mode.is_doubles() and rules.is_serve_flight and team != rules.serving_team and role_index != rules.receiving_role:
-		swing_whiffed.emit(self)
-		return
-
-	# STRICT PHYSICAL RACKET CONTACT CHECK — no phantom telekinetic hits from across the court!
-	var d_flat := Vector2(shuttle.global_position.x - global_position.x, shuttle.global_position.z - global_position.z).length()
-	var racket_center_y := global_position.y + (1.52 if not is_grounded else 1.05)
-	var dy := absf(shuttle.global_position.y - racket_center_y)
-	var max_xz := PHYSICAL_REACH_XZ + (0.28 if _swing_is_jump_smash else 0.0)
-	var max_y := PHYSICAL_REACH_Y + (0.35 if _swing_is_jump_smash else 0.0)
-	if d_flat > max_xz or dy > max_y:
-		swing_whiffed.emit(self)
-		return
-
+func _execute_rally_contact(shuttle: Shuttlecock, mode: MatchModeData, rules: MatchRules) -> void:
 	var shot := _swing_kind
 	var drag_sc := 1.0
 	var tf := 1.20
-	var target_y := 0.16
+	var target_y := _physics.shuttle_radius
 	var is_jump := _swing_is_jump_smash
+	var is_perfect := (_overdrive_timer > 0.0) or (_last_contact_d_flat <= 1.05 and _last_contact_dy <= 0.78)
+	var shot_tag := ""
 
-	if shot == &"smash":
-		var can_smash := (is_jump and shuttle.global_position.y >= 1.05) or shuttle.global_position.y >= 1.28
+	# Authentic Badminton NET KILL when attacking a high loose shuttle right near the net!
+	var is_net_kill := (shot == &"clear" or shot == &"smash") and absf(shuttle.global_position.z) <= 2.45 and shuttle.global_position.y >= 1.56
+	if is_net_kill:
+		shot = &"smash"
+		tf = 0.25
+		drag_sc = 0.56
+		is_perfect = true
+		shot_tag = "NET KILL!"
+	elif shot == &"smash":
+		var can_smash := (is_jump and shuttle.global_position.y >= 1.02) or shuttle.global_position.y >= 1.26
 		if can_smash:
-			# Blistering steep downward smash into the opponent's floor!
 			tf = 0.27 if is_jump else 0.36
-			drag_sc = 0.56 if is_jump else 0.74
-			target_y = 0.08 if is_jump else 0.10
+			drag_sc = 0.55 if is_jump else 0.72
+			if is_perfect:
+				tf *= 0.88
+				shot_tag = "MAX SMASH!" if is_jump else "PERFECT SMASH!"
 		else:
 			shot = &"drive"
 			is_jump = false
-			tf = 0.56
+			tf = 0.52 if is_perfect else 0.56
+			if is_perfect:
+				shot_tag = "PERFECT DRIVE!"
 	elif shot == &"drop":
-		# Mid-air Jump Drop slices even sharper and tighter over the net tape!
 		tf = 0.60 if not is_grounded else (0.70 if shuttle.global_position.y >= 1.6 else 0.84)
+		if is_perfect:
+			tf *= 0.92
+			shot_tag = "PERFECT DROP!"
 	else:
-		tf = 1.22
+		# Flat quick Drive when hitting mid-height moving aggressively forward!
+		var fwd_vel := -vel_xz.y if team == 0 else vel_xz.y
+		if shuttle.global_position.y >= 1.25 and shuttle.global_position.y <= 1.75 and fwd_vel > 3.5:
+			shot = &"drive"
+			tf = 0.54
+			if is_perfect:
+				shot_tag = "FAST DRIVE!"
+		else:
+			tf = 1.12 if is_perfect else 1.22
+			if is_perfect:
+				shot_tag = "PERFECT!"
+
+	if _overdrive_timer > 0.0:
+		tf *= 0.87
+		drag_sc *= 0.90
+		if shot_tag == "" or shot_tag == "PERFECT!":
+			shot_tag = "⚡ DRAGON POWER!"
 
 	_swing_kind = shot
 	var target_xz := _resolve_target_xz(mode, rules, shot, false)
 	var contact_pos := shuttle.global_position
-	var v := ShuttleSolver.solve_shot_velocity(contact_pos, Vector3(target_xz.x, target_y, target_xz.y), tf, _physics, drag_sc)
+	var target := Vector3(target_xz.x, target_y, target_xz.y)
+	var v := ShuttleSolver.solve_shot_velocity(contact_pos, target, tf, _physics, drag_sc)
 
-	# Net clearance check: smooth arc for clears/drops, razor-thin tape skim for high Jump Smashes!
-	if absf(contact_pos.z) > 0.3:
-		var t_net := clampf(absf(contact_pos.z) / maxf(absf(target_xz.y - contact_pos.z), 0.5), 0.1, 0.85) * tf
-		var ky := _physics.shuttle_drag_y * drag_sc
-		var v_term := -_physics.gravity / ky
-		var y_net := contact_pos.y + ((v.y - v_term) / ky) * (1.0 - exp(-ky * t_net)) + v_term * t_net
-		var min_clear := (_physics.net_height + 0.11) if shot == &"smash" else (_physics.net_height + 0.30)
-		if (shot != &"smash" or contact_pos.y >= 1.65) and y_net < min_clear:
-			var boost := (min_clear + 0.06 - y_net) * ky / maxf(1.0 - exp(-ky * t_net), 0.1)
-			v.y += boost
+	var min_clear := 0.11 if shot == &"smash" else (0.16 if shot == &"drop" else 0.28)
+	if shot != &"smash" or contact_pos.y >= 1.55 or is_jump:
+		v = ShuttleSolver.ensure_net_clearance(contact_pos, target, v, tf, _physics, mode, drag_sc, min_clear)
 
-	shuttle_struck.emit(self, contact_pos, v, shot, drag_sc, is_jump)
+	shuttle_struck.emit(self, contact_pos, v, shot, drag_sc, is_jump, &"", 0.0, -1.0, 1.0, is_perfect, shot_tag, -1.0, -1.0, 1.0)
+
+
+func apply_remote_snapshot(dt: float, target_pos: Vector3, target_vel_xz: Vector2, target_grounded: bool, shuttle: Shuttlecock) -> void:
+	# Smooth interpolation for remote online peers (zero jitter, live gaze + directional footwork!)
+	_in_match_sim = true
+	_anim_time += dt
+	if _chill_timer > 0.0:
+		_chill_timer = maxf(0.0, _chill_timer - dt)
+	if _overdrive_timer > 0.0:
+		_overdrive_timer = maxf(0.0, _overdrive_timer - dt)
+	if _dash_locked_timer > 0.0:
+		_dash_locked_timer = maxf(0.0, _dash_locked_timer - dt)
+	if _time_slow_timer > 0.0:
+		_time_slow_timer = maxf(0.0, _time_slow_timer - dt)
+	if _haste_timer > 0.0:
+		_haste_timer = maxf(0.0, _haste_timer - dt)
+	if _swing_state == SwingState.NONE:
+		var want_a := 1.45 if _overdrive_timer > 0.0 else (0.52 if skill_ready else 0.0)
+		var want_c := Color(1.0, 0.84, 0.16) if _overdrive_timer > 0.0 else _aura_color
+		if absf(_aura_strength - want_a) > 0.02:
+			set_aura_state(want_a, want_c)
+	if _emote_state != 0:
+		_emote_time += dt
+	if _swing_state == SwingState.FOLLOW:
+		_swing_elapsed += dt
+		if _swing_elapsed >= SWING_FOLLOW_DURATION:
+			_swing_state = SwingState.NONE
+			_swing_elapsed = 0.0
+			_swing_skill_id = &""
+			if _chill_timer <= 0.0:
+				set_aura_state(0.0, _aura_color)
+	if _skill_ready_ring != null:
+		_skill_ready_ring.visible = is_human and skill_ready
+		_skill_ready_ring.position.y = -global_position.y + 0.030
+		if _skill_ready_ring.visible:
+			var sp := 1.0 + sin(_anim_time * 7.5) * 0.12
+			_skill_ready_ring.scale = Vector3(sp, 1.0, sp)
+			_skill_ready_ring.rotation.y += dt * 3.0
+	if shuttle != null:
+		_gaze_world_target = shuttle.global_position
+		_has_gaze_target = true
+	if global_position.distance_squared_to(target_pos) > 9.0:
+		global_position = target_pos
+	else:
+		global_position = global_position.lerp(target_pos, 1.0 - exp(-22.0 * dt))
+	vel_xz = vel_xz.lerp(target_vel_xz, 1.0 - exp(-18.0 * dt))
+	is_grounded = target_grounded
+	var base_yaw := 0.0 if team == 0 else PI
+	var forward_sign := 1.0 if team == 0 else -1.0
+	var lean_yaw := base_yaw - clampf(vel_xz.x * 0.045, -0.36, 0.36) * forward_sign
+	_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, lean_yaw, 1.0 - exp(-15.0 * dt))
+	var sh_sc := clampf(1.0 - global_position.y * 0.14, 0.45, 1.0)
+	_shadow_disc.position.y = -global_position.y + 0.016
+	_shadow_disc.scale = Vector3(sh_sc, 1.0, sh_sc)
+	_selection_ring.position.y = -global_position.y + 0.022
+	var local_vel := Vector2(vel_xz.x * forward_sign, vel_xz.y * forward_sign)
+	_animate_chibi(dt, local_vel, false)
+
+
+func trigger_remote_swing_visual(shot_kind: StringName, is_jump_smash: bool, is_backhand: bool, skill_id: StringName = &"") -> void:
+	_swing_kind = shot_kind
+	_swing_is_jump_smash = is_jump_smash
+	_swing_backhand = is_backhand
+	_swing_skill_id = skill_id
+	_swing_state = SwingState.FOLLOW
+	_swing_elapsed = 0.0
+	if skill_id == &"":
+		set_aura_state(0.0, _aura_color)
+
+
+func set_focus_boost(active: bool) -> void:
+	focus_boost_active = active
+	if _swing_state == SwingState.NONE:
+		if active:
+			set_aura_state(1.15, Color(0.18, 0.92, 1.0))
+		elif _chill_timer <= 0.0:
+			set_aura_state(0.52 if skill_ready else 0.0, _aura_color)
+
+
+func update_local_aim_reticle(aim_world: Vector2, has_aim: bool) -> void:
+	if _aim_reticle == null:
+		return
+	if is_local_viewer and has_aim and not PlatformProfile.is_mobile():
+		_aim_reticle.visible = true
+		_aim_reticle.global_position = Vector3(aim_world.x, 0.025, aim_world.y)
+	else:
+		_aim_reticle.visible = false
+
+
+func capture_replay_state() -> Dictionary:
+	var p := global_position if is_inside_tree() else position
+	return {
+		"id": player_id,
+		"pos": p,
+		"vel_xz": vel_xz,
+		"vel_y": vel_y,
+		"grounded": is_grounded,
+		"yaw": _visual_root.rotation.y if _visual_root != null else 0.0,
+		"sw_st": int(_swing_state),
+		"sw_el": _swing_elapsed,
+		"sw_k": _swing_kind,
+		"sw_bh": _swing_backhand,
+		"sw_js": _swing_is_jump_smash,
+		"sw_sk": _swing_skill_id,
+		"aura_s": _aura_strength,
+		"aura_c": _aura_color,
+	}
+
+
+func apply_replay_state(st: Dictionary, dt: float, shuttle: Shuttlecock) -> void:
+	# Pure faithful highlight playback — ZERO celebration/slump emote, ZERO gameplay reticle clutter!
+	_in_match_sim = true
+	_emote_state = 0
+	_emote_time = 0.0
+	clear_combat_statuses()
+	_anim_time += dt
+	var pos := st["pos"] as Vector3
+	if is_inside_tree():
+		global_position = pos
+	else:
+		position = pos
+	vel_xz = st["vel_xz"] as Vector2
+	vel_y = float(st["vel_y"])
+	is_grounded = bool(st["grounded"])
+	if _visual_root != null:
+		_visual_root.rotation.y = float(st["yaw"])
+	_swing_state = int(st["sw_st"]) as SwingState
+	_swing_elapsed = float(st["sw_el"])
+	_swing_kind = st["sw_k"] as StringName
+	_swing_backhand = bool(st["sw_bh"])
+	_swing_is_jump_smash = bool(st["sw_js"])
+	_swing_skill_id = st["sw_sk"] as StringName
+	set_aura_state(float(st.get("aura_s", 0.0)), st.get("aura_c", _aura_color) as Color)
+	if _aim_reticle != null:
+		_aim_reticle.visible = false
+	if _smash_cue_ring != null:
+		_smash_cue_ring.visible = false
+	if _skill_ready_ring != null:
+		_skill_ready_ring.visible = false
+	if shuttle != null:
+		_gaze_world_target = shuttle.global_position
+		_has_gaze_target = true
+	var sh_sc := clampf(1.0 - pos.y * 0.14, 0.45, 1.0)
+	_shadow_disc.position.y = -pos.y + 0.016
+	_shadow_disc.scale = Vector3(sh_sc, 1.0, sh_sc)
+	_selection_ring.position.y = -pos.y + 0.022
+	var forward_sign := 1.0 if team == 0 else -1.0
+	var local_vel := Vector2(vel_xz.x * forward_sign, vel_xz.y * forward_sign)
+	_animate_chibi(dt, local_vel, false)

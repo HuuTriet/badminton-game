@@ -4,12 +4,16 @@ extends Control
 # Clean, minimalist audio & settings overlay shared by TitleScreen and MatchHUD.
 signal closed
 
+var _name_edit: LineEdit
 var _master_slider: HSlider
 var _master_val: Label
 var _sfx_slider: HSlider
 var _sfx_val: Label
 var _crowd_slider: HSlider
 var _crowd_val: Label
+var _voice_slider: HSlider
+var _voice_val: Label
+var _quality_btn: Button
 var _mute_btn: Button
 
 
@@ -53,34 +57,59 @@ func _build_ui() -> void:
 	add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(400.0, 0.0)
-	card.add_theme_stylebox_override("panel", UIPalette.make_glass_card(Color(0.24, 0.90, 0.72, 0.55), 22))
+	card.custom_minimum_size = Vector2(396.0, 0.0)
+	card.add_theme_stylebox_override("panel", UIPalette.make_glass_card(Color(0.24, 0.90, 0.72, 0.55), 20))
 	center.add_child(card)
 
 	var pad := MarginContainer.new()
-	pad.add_theme_constant_override("margin_left", 24)
-	pad.add_theme_constant_override("margin_right", 24)
-	pad.add_theme_constant_override("margin_top", 20)
-	pad.add_theme_constant_override("margin_bottom", 20)
+	pad.add_theme_constant_override("margin_left", 20)
+	pad.add_theme_constant_override("margin_right", 20)
+	pad.add_theme_constant_override("margin_top", 14)
+	pad.add_theme_constant_override("margin_bottom", 14)
 	card.add_child(pad)
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 14)
+	v.add_theme_constant_override("separation", 9)
 	pad.add_child(v)
 
 	var head := HBoxContainer.new()
 	v.add_child(head)
 
-	var ttl := UIPalette.make_label("CÀI ĐẶT ÂM THANH", 20, UIPalette.TEXT_PRIMARY, &"extrabold")
+	var ttl := UIPalette.make_label("HỒ SƠ & ÂM THANH", 20, UIPalette.TEXT_PRIMARY, &"extrabold")
 	ttl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(ttl)
 
 	var x_btn := UIPalette.make_button("✕", &"glass", Vector2(38.0, 36.0), 15)
 	x_btn.pressed.connect(func() -> void:
+		_commit_name()
 		_emit_click()
 		close_modal()
 	)
 	head.add_child(x_btn)
+
+	# Player Nickname Editor (Synced to Online Lobby, Chat, Emotes & Leaderboard!)
+	var name_box := VBoxContainer.new()
+	name_box.add_theme_constant_override("separation", 4)
+	v.add_child(name_box)
+	name_box.add_child(UIPalette.make_label("Tên đấu thủ (Online & Xếp hạng)", 12, UIPalette.ACCENT_CYAN, &"extrabold"))
+	_name_edit = LineEdit.new()
+	_name_edit.custom_minimum_size = Vector2(0.0, 36.0)
+	_name_edit.max_length = 18
+	_name_edit.placeholder_text = "Nhập tên của bạn..."
+	_name_edit.add_theme_font_override("font", UIPalette.FONT_BOLD)
+	_name_edit.add_theme_font_size_override("font_size", 14)
+	_name_edit.add_theme_color_override("font_color", UIPalette.TEXT_PRIMARY)
+	var le_st := StyleBoxFlat.new()
+	le_st.bg_color = Color(0.05, 0.09, 0.16, 0.90)
+	le_st.set_corner_radius_all(10)
+	le_st.set_border_width_all(1)
+	le_st.border_color = Color(0.24, 0.90, 0.72, 0.45)
+	le_st.content_margin_left = 10
+	le_st.content_margin_right = 10
+	_name_edit.add_theme_stylebox_override("normal", le_st)
+	_name_edit.add_theme_stylebox_override("focus", le_st)
+	_name_edit.text_submitted.connect(func(_t: String) -> void: _commit_name())
+	name_box.add_child(_name_edit)
 
 	var m_row := _make_slider_row("Âm lượng tổng", func(val: float) -> void:
 		var us := _get_settings()
@@ -116,11 +145,35 @@ func _build_ui() -> void:
 	_crowd_slider = c_row["slider"]
 	_crowd_val = c_row["label"]
 
+	var v_row := _make_slider_row("🎙️ Bình luận & Trọng tài", func(val: float) -> void:
+		var us := _get_settings()
+		if us != null:
+			us.voice_volume = val
+			us.commentary_enabled = val > 0.005
+			us.save_settings()
+		_sync_from_settings()
+	)
+	v.add_child(v_row["root"])
+	_voice_slider = v_row["slider"]
+	_voice_val = v_row["label"]
+
 	var foot := HBoxContainer.new()
-	foot.add_theme_constant_override("separation", 10)
+	foot.add_theme_constant_override("separation", 8)
 	v.add_child(foot)
 
-	_mute_btn = UIPalette.make_button("TẮT TIẾNG", &"glass", Vector2(0.0, 42.0), 13)
+	_quality_btn = UIPalette.make_button("⚡ MƯỢT", &"glass", Vector2(0.0, 40.0), 12)
+	_quality_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_quality_btn.pressed.connect(func() -> void:
+		var us := _get_settings()
+		if us != null:
+			us.graphics_quality = "high" if us.is_smooth_graphics() else "smooth"
+			us.save_settings()
+			_emit_click()
+		_sync_from_settings()
+	)
+	foot.add_child(_quality_btn)
+
+	_mute_btn = UIPalette.make_button("TẮT TIẾNG", &"glass", Vector2(0.0, 40.0), 12)
 	_mute_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_mute_btn.pressed.connect(func() -> void:
 		var us := _get_settings()
@@ -133,13 +186,22 @@ func _build_ui() -> void:
 	)
 	foot.add_child(_mute_btn)
 
-	var ok_btn := UIPalette.make_button("XONG", &"mint", Vector2(0.0, 42.0), 14)
+	var ok_btn := UIPalette.make_button("XONG", &"mint", Vector2(0.0, 40.0), 13)
 	ok_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ok_btn.pressed.connect(func() -> void:
+		_commit_name()
 		_emit_click()
 		close_modal()
 	)
 	foot.add_child(ok_btn)
+
+
+func _commit_name() -> void:
+	if _name_edit == null:
+		return
+	var ps := get_node_or_null("/root/ProfileStore")
+	if ps != null and _name_edit.text.strip_edges() != "":
+		ps.set_display_name(_name_edit.text)
 
 
 func _make_slider_row(title_text: String, on_change: Callable) -> Dictionary:
@@ -160,7 +222,7 @@ func _make_slider_row(title_text: String, on_change: Callable) -> Dictionary:
 	sl.min_value = 0.0
 	sl.max_value = 1.0
 	sl.step = 0.05
-	sl.custom_minimum_size = Vector2(0.0, 24.0)
+	sl.custom_minimum_size = Vector2(0.0, 20.0)
 	sl.value_changed.connect(on_change)
 	box.add_child(sl)
 
@@ -168,6 +230,9 @@ func _make_slider_row(title_text: String, on_change: Callable) -> Dictionary:
 
 
 func _sync_from_settings() -> void:
+	var ps := get_node_or_null("/root/ProfileStore")
+	if _name_edit != null and ps != null:
+		_name_edit.text = str(ps.data.get("display_name", "YunaPlayer"))
 	var us := _get_settings()
 	if _master_slider == null or us == null:
 		return
@@ -177,4 +242,9 @@ func _sync_from_settings() -> void:
 	_sfx_val.text = "%d%%" % int(round(us.sfx_volume * 100.0))
 	_crowd_slider.set_value_no_signal(us.crowd_volume)
 	_crowd_val.text = "%d%%" % int(round(us.crowd_volume * 100.0))
+	if _voice_slider != null:
+		_voice_slider.set_value_no_signal(us.voice_volume)
+		_voice_val.text = "%d%%" % int(round(us.voice_volume * 100.0)) if us.commentary_enabled else "TẮT"
+	if _quality_btn != null:
+		_quality_btn.text = "⚡ ĐỒ HỌA: MƯỢT" if us.is_smooth_graphics() else "★ ĐỒ HỌA: CAO"
 	_mute_btn.text = "TẮT TIẾNG" if us.sfx_enabled else "BẬT TIẾNG"

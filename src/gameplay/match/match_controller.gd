@@ -3,8 +3,25 @@ extends Node3D
 
 const PLAYER_SCENE: PackedScene = preload("res://src/gameplay/player/player_unit.tscn")
 
+const QUICK_EMOTES: Array[String] = [
+	"🔥 ĐỈNH CAO!",
+	"👏 HAY LẮM!",
+	"⚡ NHANH THẾ!",
+	"🤝 GG!",
+]
+
+const DRILL_NAMES: Array[String] = [
+	"TỰ DO (Phát cầu đều)",
+	"ĐẬP CẦU (Cầu bổng Jump Smash)",
+	"BỎ NHỎ LƯỚI (Luyện Net Kill)",
+	"PHÒNG THỦ (Cầu tạt tốc độ)",
+]
+
 @export var initial_mode_id: StringName = &"1v1"
 @export var practice_mode: bool = false
+@export var online_match: bool = false
+@export var online_config: Dictionary = {}
+@export var tournament_config: Dictionary = {}
 
 @onready var court: CourtArena = $CourtArena
 @onready var camera_rig: MatchCameraRig = $MatchCameraRig
@@ -14,6 +31,8 @@ const PLAYER_SCENE: PackedScene = preload("res://src/gameplay/player/player_unit
 @onready var world_env: WorldEnvironment = $WorldEnvironment
 @onready var sun_light: DirectionalLight3D = $SunLight
 
+enum CinStage { NONE, CUTIN, WINDUP, IMPACT, CHASE }
+
 var physics_tuning: BadmintonPhysics
 var mode: MatchModeData
 var rules: MatchRules
@@ -22,18 +41,73 @@ var court_cfg: Dictionary = {}
 var racket_cfg: Dictionary = {}
 
 var _players: Array[PlayerUnit] = []
+var _players_by_id: Dictionary = {}
 var _team_players: Array = [[], []]
 var _home_positions: Dictionary = {}
 var _providers: Dictionary = {}
+var _player_to_peer: Dictionary = {}
 var _human_player: PlayerUnit
 var _pc_provider: PCInputProvider
 var _mobile_provider: MobileInputProvider
+
+# Online Sync State
+var _local_team: int = 0
+var _is_online_host: bool = false
+var _is_online_client: bool = false
+var _is_dedicated_host: bool = false
+var _net_snap_accum: float = 0.0
+var _remote_player_targets: Dictionary = {} # player_id -> {pos, vel_xz, grounded, dash_cd}
+
+# Practice Training Drill Mode (0=Free, 1=Smash Feed, 2=Drop Feed, 3=Defense Drive)
+var _practice_drill: int = 0
+
+# True Wall-Clock Unscaled Real-Time Driver (60-144 FPS silky slow-motion & camera!)
+var _last_frame_usec: int = 0
 var _hitstop_timer: float = 0.0
 var _slowmo_real_timer: float = 0.0
 var _slowmo_target_scale: float = 1.0
 var _match_recorded: bool = false
 var _practice_feed_timer: float = 0.0
+
+# Match stats & Rally streak tracking
 var _rally_hits: int = 0
+var _max_rally_hits: int = 0
+var _perfect_hits: int = 0
+var _smashes_count: int = 0
+var _skills_used: int = 0
+var _clutch_counters: int = 0
+var _peak_speed_kmh: int = 0
+var _last_shot_kmh: int = 0
+var _last_point_was_skill: bool = false
+var _prev_serving_team: int = 0
+var _last_drama_announced: String = ""
+
+# Tactical Zone Focus Bullet-Time (Offline / Practice / Tournament)
+var _focus_active: bool = false
+
+# 60Hz Ring-Buffer Instant Slow-Mo Kill-Cam Replay (Clean 2-Beat Broadcast Cut, ZERO celebration overlap!)
+const REPLAY_MAX_FRAMES: int = 150
+var _replay_buf: Array[Dictionary] = []
+var _replay_playing: bool = false
+var _replay_cursor: float = 0.0
+var _replay_last_idx: int = -1
+var _replay_speed_kmh: int = 0
+var _pending_replay_timer: float = 0.0
+var _pending_replay_team: int = 0
+var _pending_replay_kmh: int = 0
+var _pending_replay_hit_fx: Dictionary = {}
+var _points_since_replay: int = 3
+var _active_hazards: Array[SkillDomainVFX] = []
+
+# Hero Ultimate Skill & 4-Beat Cinematic Director State (Competitive Esports Economy: start at 0%!)
+var _skill_charge: PackedFloat32Array = PackedFloat32Array([0.0, 0.0])
+var _cin_stage: CinStage = CinStage.NONE
+var _cin_timer: float = 0.0
+var _cin_duration: float = 1.15
+var _cin_mid_burst_done: bool = false
+var _cin_is_clash: bool = false
+var _cin_actor: PlayerUnit = null
+var _cin_skill_cfg: Dictionary = {}
 
 
 func _ready() -> void:
@@ -43,18 +117,15 @@ func _ready() -> void:
 	racket_cfg = CatalogDB.get_racket(ProfileStore.get_equipped_racket_id())
 	shuttle.configure(physics_tuning, racket_cfg)
 	shuttle.grounded.connect(_on_shuttle_grounded)
-	shuttle.net_clipped.connect(func(pos: Vector3) -> void:
-		ImpactVFX.spawn(self, pos, Color(0.96, 0.98, 1.0), false)
-		GameBus.net_clipped.emit(pos)
-	)
+	shuttle.net_clipped.connect(_on_shuttle_net_clipped)
+	shuttle.passed_under_net.connect(_on_shuttle_under_net)
+	shuttle.phantom_braked.connect(_on_shuttle_phantom_braked)
+	shuttle.plasma_flipped.connect(_on_shuttle_plasma_flipped)
+	shuttle.portal_warped.connect(_on_shuttle_portal_warped)
 
 	hud.reset_pressed.connect(_on_reset_pressed)
-	hud.menu_pressed.connect(func() -> void:
-		Engine.time_scale = 1.0
-		AudioManager.set_crowd_ambience(false)
-		GameBus.ui_clicked.emit()
-		GameBus.request_return_to_title.emit()
-	)
+	hud.rematch_pressed.connect(_on_rematch_pressed)
+	hud.menu_pressed.connect(_on_menu_pressed)
 	hud.clear_shot.connect(func(ax: float, man: bool) -> void:
 		if _mobile_provider != null:
 			_mobile_provider.trigger_clear(ax, man)
@@ -67,22 +138,181 @@ func _ready() -> void:
 		if _mobile_provider != null:
 			_mobile_provider.trigger_smash(ax, man)
 	)
+	hud.skill_shot.connect(func(ax: float, man: bool) -> void:
+		if _mobile_provider != null:
+			_mobile_provider.trigger_skill(ax, man)
+	)
+	hud.dash_pressed.connect(func() -> void:
+		if _mobile_provider != null:
+			_mobile_provider.trigger_dash()
+	)
+	hud.emote_requested.connect(_send_quick_emote_by_index)
+	hud.drill_cycle_requested.connect(_cycle_practice_drill)
+	if not AudioManager.commentator_line_started.is_connected(_on_commentator_line_started):
+		AudioManager.commentator_line_started.connect(_on_commentator_line_started)
+	if not UserSettings.settings_changed.is_connected(_apply_graphics_quality):
+		UserSettings.settings_changed.connect(_apply_graphics_quality)
 
+	_connect_online_signals()
 	start_match(initial_mode_id, practice_mode)
+	_apply_graphics_quality()
+	_prewarm_vfx_shaders()
+
+
+func _connect_online_signals() -> void:
+	if OnlineManager == null:
+		return
+	OnlineManager.net_world_snapshot.connect(_on_net_world_snapshot)
+	OnlineManager.net_event_struck.connect(_on_net_event_struck)
+	OnlineManager.net_event_skill_triggered.connect(_on_net_event_skill_triggered)
+	OnlineManager.net_event_player_fx.connect(_on_net_event_player_fx)
+	OnlineManager.net_event_net_clipped.connect(_on_net_event_net_clipped)
+	OnlineManager.net_event_point_scored.connect(_on_net_event_point_scored)
+	OnlineManager.net_event_serve_reset.connect(_on_net_event_serve_reset)
+	OnlineManager.net_event_quick_emote.connect(_on_net_event_quick_emote)
+	OnlineManager.net_event_chill_applied.connect(_on_net_event_chill_applied)
+	OnlineManager.net_event_portal_warped.connect(_on_net_event_portal_warped)
+	OnlineManager.net_event_status_applied.connect(_on_net_event_status_applied)
+	OnlineManager.ping_updated.connect(_on_online_ping_updated)
+	OnlineManager.peer_disconnected_notice.connect(_on_online_peer_left)
+	OnlineManager.return_to_lobby_received.connect(_on_online_return_lobby)
+
+
+func _disconnect_online_signals() -> void:
+	if OnlineManager == null:
+		return
+	if OnlineManager.net_world_snapshot.is_connected(_on_net_world_snapshot):
+		OnlineManager.net_world_snapshot.disconnect(_on_net_world_snapshot)
+	if OnlineManager.net_event_struck.is_connected(_on_net_event_struck):
+		OnlineManager.net_event_struck.disconnect(_on_net_event_struck)
+	if OnlineManager.net_event_skill_triggered.is_connected(_on_net_event_skill_triggered):
+		OnlineManager.net_event_skill_triggered.disconnect(_on_net_event_skill_triggered)
+	if OnlineManager.net_event_player_fx.is_connected(_on_net_event_player_fx):
+		OnlineManager.net_event_player_fx.disconnect(_on_net_event_player_fx)
+	if OnlineManager.net_event_net_clipped.is_connected(_on_net_event_net_clipped):
+		OnlineManager.net_event_net_clipped.disconnect(_on_net_event_net_clipped)
+	if OnlineManager.net_event_point_scored.is_connected(_on_net_event_point_scored):
+		OnlineManager.net_event_point_scored.disconnect(_on_net_event_point_scored)
+	if OnlineManager.net_event_serve_reset.is_connected(_on_net_event_serve_reset):
+		OnlineManager.net_event_serve_reset.disconnect(_on_net_event_serve_reset)
+	if OnlineManager.net_event_quick_emote.is_connected(_on_net_event_quick_emote):
+		OnlineManager.net_event_quick_emote.disconnect(_on_net_event_quick_emote)
+	if OnlineManager.net_event_chill_applied.is_connected(_on_net_event_chill_applied):
+		OnlineManager.net_event_chill_applied.disconnect(_on_net_event_chill_applied)
+	if OnlineManager.net_event_portal_warped.is_connected(_on_net_event_portal_warped):
+		OnlineManager.net_event_portal_warped.disconnect(_on_net_event_portal_warped)
+	if OnlineManager.net_event_status_applied.is_connected(_on_net_event_status_applied):
+		OnlineManager.net_event_status_applied.disconnect(_on_net_event_status_applied)
+	if OnlineManager.ping_updated.is_connected(_on_online_ping_updated):
+		OnlineManager.ping_updated.disconnect(_on_online_ping_updated)
+	if OnlineManager.peer_disconnected_notice.is_connected(_on_online_peer_left):
+		OnlineManager.peer_disconnected_notice.disconnect(_on_online_peer_left)
+	if OnlineManager.return_to_lobby_received.is_connected(_on_online_return_lobby):
+		OnlineManager.return_to_lobby_received.disconnect(_on_online_return_lobby)
 
 
 func _exit_tree() -> void:
+	_disconnect_online_signals()
+	if AudioManager.commentator_line_started.is_connected(_on_commentator_line_started):
+		AudioManager.commentator_line_started.disconnect(_on_commentator_line_started)
+	if UserSettings.settings_changed.is_connected(_apply_graphics_quality):
+		UserSettings.settings_changed.disconnect(_apply_graphics_quality)
 	Engine.time_scale = 1.0
+	AudioManager.stop_voices()
+	AudioManager.set_cinematic_duck(false)
 	AudioManager.set_crowd_ambience(false)
 
 
+func _on_rematch_pressed() -> void:
+	GameBus.ui_clicked.emit()
+	if not tournament_config.is_empty():
+		_abort_cinematic()
+		Engine.time_scale = 1.0
+		AudioManager.set_cinematic_duck(false)
+		AudioManager.set_crowd_ambience(false)
+		GameBus.request_open_tournament.emit()
+		return
+	if online_match:
+		_abort_cinematic()
+		_stop_instant_replay()
+		Engine.time_scale = 1.0
+		AudioManager.set_cinematic_duck(false)
+		AudioManager.set_crowd_ambience(false)
+		OnlineManager.host_return_to_lobby()
+		return
+	start_match(initial_mode_id, practice_mode)
+
+
+func _on_online_return_lobby() -> void:
+	_abort_cinematic()
+	_stop_instant_replay()
+	Engine.time_scale = 1.0
+	AudioManager.set_cinematic_duck(false)
+	AudioManager.set_crowd_ambience(false)
+	GameBus.request_open_online_lobby.emit()
+
+
+func _on_menu_pressed() -> void:
+	_abort_cinematic()
+	Engine.time_scale = 1.0
+	AudioManager.set_cinematic_duck(false)
+	AudioManager.set_crowd_ambience(false)
+	GameBus.ui_clicked.emit()
+	if online_match:
+		OnlineManager.disconnect_all()
+		GameBus.request_return_to_title.emit()
+	elif not tournament_config.is_empty():
+		GameBus.request_open_tournament.emit()
+	else:
+		GameBus.request_return_to_title.emit()
+
+
 func start_match(mode_id: StringName, is_practice: bool = false) -> void:
+	_abort_cinematic()
+	_stop_instant_replay()
+	_set_focus_mode(false)
 	Engine.time_scale = 1.0
 	_slowmo_real_timer = 0.0
+	_hitstop_timer = 0.0
 	_rally_hits = 0
+	_max_rally_hits = 0
+	_perfect_hits = 0
+	_smashes_count = 0
+	_skills_used = 0
+	_clutch_counters = 0
+	_peak_speed_kmh = 0
+	_last_shot_kmh = 0
+	_last_point_was_skill = false
+	_prev_serving_team = 0
+	_last_drama_announced = ""
+	_replay_buf.clear()
+	AudioManager.stop_voices()
+	_net_snap_accum = 0.0
+	_remote_player_targets.clear()
 	practice_mode = is_practice
-	mode = CatalogDB.build_mode_data(&"1v1" if practice_mode else mode_id)
-	court_cfg = CatalogDB.get_court(ProfileStore.get_equipped_court_id())
+
+	# Determine Online / Tournament / Offline mode config
+	_is_online_host = online_match and OnlineManager != null and OnlineManager.is_host()
+	_is_online_client = online_match and OnlineManager != null and OnlineManager.is_client()
+	_is_dedicated_host = _is_online_host and bool(online_config.get("dedicated", false))
+	_local_team = OnlineManager.local_team if (online_match and OnlineManager != null and not _is_dedicated_host) else 0
+	shuttle.online_client_mode = _is_online_client
+
+	var eff_mode_id := &"1v1" if practice_mode else mode_id
+	var eff_points := UserSettings.match_points
+	var eff_court_id := ProfileStore.get_equipped_court_id()
+
+	if online_match and not online_config.is_empty():
+		eff_mode_id = StringName(str(online_config.get("mode_id", "1v1")))
+		eff_points = int(online_config.get("match_points", 11))
+		eff_court_id = str(online_config.get("court_id", "indoor_maple"))
+	elif not tournament_config.is_empty():
+		eff_mode_id = &"1v1"
+		eff_points = int(tournament_config.get("match_points", 9))
+		eff_court_id = str(tournament_config.get("court_id", "indoor_maple"))
+
+	mode = CatalogDB.build_mode_data(eff_mode_id, eff_points)
+	court_cfg = CatalogDB.get_court(eff_court_id)
 	racket_cfg = CatalogDB.get_racket(ProfileStore.get_equipped_racket_id())
 	shuttle.apply_trail_color(racket_cfg)
 
@@ -91,94 +321,316 @@ func start_match(mode_id: StringName, is_practice: bool = false) -> void:
 	ProfileStore.reset_match_telemetry()
 	_match_recorded = false
 	_practice_feed_timer = 0.50
+	_pending_replay_timer = 0.0
+	_pending_replay_hit_fx = {}
+	_points_since_replay = 3
+	_clear_arena_hazards()
+	# Competitive balance: start from 0% and earn Ultimates through real rallies (Practice Dojo starts at 100%!)
+	_skill_charge[0] = 100.0 if practice_mode else 0.0
+	_skill_charge[1] = 0.0
 
 	_apply_lighting()
-	court.rebuild(mode, court_cfg, physics_tuning)
+	court.rebuild(mode, court_cfg, physics_tuning, _local_team)
+	_apply_graphics_quality()
+	camera_rig.set_viewer_team(_local_team)
 	_spawn_teams()
-	AudioManager.set_crowd_ambience(true)
+
+	if not _is_dedicated_host:
+		AudioManager.set_crowd_ambience(true)
+		AudioManager.set_cinematic_duck(false)
+
+	hud.close_all_modals()
+	hud.update_rally_streak(0)
+	if _human_player != null:
+		hud.configure_hero_skill(_human_player.get_hero_skill_cfg())
+	_sync_skill_gauges()
+
+	# Configure online or tournament HUD banners
+	if online_match:
+		var t0_info := OnlineManager.find_peer_for_slot(0, 0)
+		var t1_info := OnlineManager.find_peer_for_slot(1, 0)
+		var n0 := str(t0_info.get("name", "ĐỘI XANH"))
+		var n1 := str(t1_info.get("name", "ĐỘI ĐỎ"))
+		hud.set_online_banner(true, n0, n1, _local_team, OnlineManager.current_ping_ms)
+		ProfileStore.unlock_achievement("online_warrior")
+	elif not tournament_config.is_empty():
+		var r_name := str(tournament_config.get("round_name", "CÚP QUỐC TẾ"))
+		var opp_name := str(tournament_config.get("opponent_name", "RIVAL"))
+		var my_name := str(ProfileStore.data.get("display_name", "BẠN"))
+		hud.set_online_banner(true, my_name, "%s (%s)" % [opp_name, r_name], 0, -1)
+	else:
+		hud.set_online_banner(false)
 
 	if practice_mode:
 		_setup_practice()
 		hud.set_practice_mode(true)
+		hud.update_practice_drill(DRILL_NAMES[_practice_drill])
+		hud.set_drama_badge("")
+		court.update_jumbotron(0, 0, "PHÒNG TẬP DOJO · 10 HERO", "PRACTICE MODE", UIPalette.ACCENT_MINT)
 	else:
 		_setup_serve_positions()
 		hud.set_practice_mode(false)
-		hud.update_scoreboard(rules)
+		hud.update_scoreboard(rules, _local_team)
+		_refresh_drama_and_jumbotron("TRẬN ĐẤU BẮT ĐẦU!", UIPalette.ACCENT_CYAN)
+		_trigger_vs_intro()
+		if not _is_dedicated_host:
+			_call_umpire(&"ump_love_all", "LOVE ALL — PLAY!", &"play", 0)
+			var is_final := int(tournament_config.get("round_idx", -1)) == 2
+			if is_final:
+				_say_blv(&"final", 2)
+			else:
+				_say_blv(&"start", 2)
 	GameBus.serve_ready.emit()
+
+
+func _apply_graphics_quality() -> void:
+	var smooth := UserSettings.is_smooth_graphics()
+	var vp := get_viewport()
+	if vp != null:
+		vp.msaa_3d = Viewport.MSAA_DISABLED if smooth else Viewport.MSAA_2X
+	if sun_light != null:
+		sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if smooth else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		sun_light.directional_shadow_max_distance = 22.0 if smooth else 26.0
+	if world_env != null and world_env.environment != null:
+		world_env.environment.glow_bloom = 0.08 if smooth else 0.14
+	if court != null:
+		court.set_smooth_quality(smooth)
+
+
+func _prewarm_vfx_shaders() -> void:
+	# Silently warm GPU pipeline for VFX & contact meshes off-screen so the very first Smash/Skill has ZERO WebGL2 hitch!
+	if DisplayServer.get_name() == "headless":
+		return
+	SwingVFX.spawn_contact(self, Vector3(0.0, -40.0, 0.0), Vector3.FORWARD, Color(1.0, 0.6, 0.1), true, false)
 
 
 func _apply_lighting() -> void:
 	var cid := str(court_cfg.get("id", "indoor_maple"))
 	if world_env != null and world_env.environment != null:
-		var sky_mat := world_env.environment.sky.sky_material as ProceduralSkyMaterial if world_env.environment.sky != null else null
+		var env := world_env.environment
+		var sky_mat := env.sky.sky_material as ProceduralSkyMaterial if env.sky != null else null
 		if sky_mat != null:
 			if cid == "tokyo_night":
-				sky_mat.sky_top_color = Color(0.05, 0.08, 0.18)
-				sky_mat.sky_horizon_color = Color(0.14, 0.22, 0.42)
+				sky_mat.sky_top_color = Color(0.04, 0.06, 0.16)
+				sky_mat.sky_horizon_color = Color(0.16, 0.14, 0.38)
+				env.fog_light_color = Color(0.12, 0.16, 0.34)
+				env.fog_density = 0.009
 			elif cid == "sunset_beach":
-				sky_mat.sky_top_color = Color(0.24, 0.62, 0.98)
-				sky_mat.sky_horizon_color = Color(0.98, 0.80, 0.58)
+				sky_mat.sky_top_color = Color(0.20, 0.50, 0.92)
+				sky_mat.sky_horizon_color = Color(1.00, 0.72, 0.44)
+				env.fog_light_color = Color(0.98, 0.80, 0.62)
+				env.fog_density = 0.007
+			elif cid == "kyoto_sakura":
+				sky_mat.sky_top_color = Color(0.22, 0.14, 0.38)
+				sky_mat.sky_horizon_color = Color(1.00, 0.66, 0.78)
+				env.fog_light_color = Color(0.96, 0.72, 0.80)
+				env.fog_density = 0.0068
+			elif cid == "cyber_dome":
+				sky_mat.sky_top_color = Color(0.02, 0.04, 0.14)
+				sky_mat.sky_horizon_color = Color(0.08, 0.38, 0.58)
+				env.fog_light_color = Color(0.06, 0.24, 0.44)
+				env.fog_density = 0.0085
 			else:
-				sky_mat.sky_top_color = Color(0.26, 0.58, 0.94)
-				sky_mat.sky_horizon_color = Color(0.74, 0.88, 0.98)
-		world_env.environment.ambient_light_energy = float(court_cfg.get("ambient_energy", 0.44))
+				sky_mat.sky_top_color = Color(0.22, 0.54, 0.94)
+				sky_mat.sky_horizon_color = Color(0.76, 0.89, 0.98)
+				env.fog_light_color = Color(0.76, 0.86, 0.96)
+				env.fog_density = 0.0055
+		env.ambient_light_energy = float(court_cfg.get("ambient_energy", 0.44))
+		env.glow_enabled = true
+		env.glow_hdr_threshold = 1.04
+		env.glow_intensity = 0.72 if (cid == "tokyo_night" or cid == "cyber_dome") else 0.50
+		env.glow_bloom = 0.18 if cid == "cyber_dome" else 0.14
 	if sun_light != null:
-		sun_light.light_energy = float(court_cfg.get("sun_energy", 0.86))
+		sun_light.light_energy = float(court_cfg.get("sun_energy", 0.88))
+		if cid == "sunset_beach":
+			sun_light.light_color = Color(1.0, 0.90, 0.74)
+		elif cid == "tokyo_night":
+			sun_light.light_color = Color(0.84, 0.92, 1.0)
+		elif cid == "kyoto_sakura":
+			sun_light.light_color = Color(1.0, 0.88, 0.92)
+		elif cid == "cyber_dome":
+			sun_light.light_color = Color(0.74, 0.96, 1.0)
+		else:
+			sun_light.light_color = Color(1.0, 0.97, 0.92)
 
 
 func _spawn_teams() -> void:
 	for c in players_root.get_children():
 		c.queue_free()
 	_players.clear()
+	_players_by_id.clear()
 	_team_players = [[], []]
 	_home_positions.clear()
 	_providers.clear()
+	_player_to_peer.clear()
 	_human_player = null
 	_pc_provider = null
 	_mobile_provider = null
-	var active_human_provider: InputProvider
-	if PlatformProfile.is_mobile():
-		_mobile_provider = MobileInputProvider.new()
-		active_human_provider = _mobile_provider
-	else:
-		_pc_provider = PCInputProvider.new()
-		active_human_provider = _pc_provider
 
-	var pool: Array[String] = ["blaze_red", "striker_blue", "phantom_black", "sakura_white"]
-	pool.shuffle()
+	var active_human_provider: InputProvider = null
+	if not _is_dedicated_host:
+		if PlatformProfile.is_mobile():
+			_mobile_provider = MobileInputProvider.new()
+			_mobile_provider.set_viewer_team(_local_team)
+			active_human_provider = _mobile_provider
+		else:
+			_pc_provider = PCInputProvider.new()
+			_pc_provider.set_viewer_team(_local_team)
+			active_human_provider = _pc_provider
+
+	var human_outfit := ProfileStore.get_equipped_outfit_id()
+	var others: Array[String] = []
+	for oid: String in HeroSkillDB.HERO_ORDER:
+		if oid != human_outfit:
+			others.append(oid)
+	others.shuffle()
+
 	var my_racket := CatalogDB.get_racket(ProfileStore.get_equipped_racket_id())
 	var opp_racket := CatalogDB.get_racket("aero_swift" if ProfileStore.get_equipped_racket_id() == "solar_flame" else "solar_flame")
+	var ai_diff := str(tournament_config.get("ai_diff", UserSettings.ai_difficulty)) if not tournament_config.is_empty() else UserSettings.ai_difficulty
 
 	var teams_to_spawn: Array[int] = [0]
 	if not practice_mode:
 		teams_to_spawn.append(1)
 
 	var next_id: int = 0
+	var other_idx: int = 0
 	for team: int in teams_to_spawn:
 		var spawns: Array[Vector3] = mode.get_spawn_positions(team)
 		for idx: int in range(spawns.size()):
 			var u := PLAYER_SCENE.instantiate() as PlayerUnit
-			var human := (team == 0 and idx == 0)
-			var oid: String = pool[next_id % pool.size()]
-			var rk := my_racket if team == 0 else opp_racket
+			var is_local_human := false
+			var is_remote_human := false
+			var slot_peer_id: int = -1
+			var oid: String
+			var rk: Dictionary
+
+			if online_match:
+				var pinfo := OnlineManager.find_peer_for_slot(team, idx)
+				if not pinfo.is_empty():
+					slot_peer_id = int(pinfo.get("peer_id", -1))
+					oid = str(pinfo.get("outfit_id", "blaze_red"))
+					rk = CatalogDB.get_racket(str(pinfo.get("racket_id", "solar_flame")))
+					if not _is_dedicated_host and slot_peer_id == OnlineManager.local_peer_id:
+						is_local_human = true
+					else:
+						is_remote_human = true
+				else:
+					oid = others[other_idx % others.size()]
+					other_idx += 1
+					rk = my_racket if team == 0 else opp_racket
+			else:
+				is_local_human = (team == 0 and idx == 0)
+				if is_local_human:
+					oid = human_outfit
+					rk = my_racket
+				elif not tournament_config.is_empty() and team == 1 and idx == 0:
+					oid = str(tournament_config.get("opponent_outfit", others[0]))
+					rk = CatalogDB.get_racket(str(tournament_config.get("opponent_racket", "aero_swift")))
+				else:
+					oid = others[other_idx % others.size()]
+					other_idx += 1
+					rk = my_racket if team == 0 else opp_racket
+
 			u.name = "Player_%d_T%d" % [next_id, team]
 			players_root.add_child(u)
-			u.setup(next_id, team, idx, human, physics_tuning, CatalogDB.get_outfit(oid), rk)
+			# Note: On Online Host, remote peers also have `is_human = true` so their manual mouse/touch aim & skill triggers work identically!
+			var sim_human := is_local_human or (_is_online_host and is_remote_human)
+			u.setup(next_id, team, idx, sim_human, physics_tuning, CatalogDB.get_outfit(oid), rk)
+			u.is_local_viewer = is_local_human
 			u.shuttle_struck.connect(_on_player_struck_shuttle)
+			u.skill_triggered.connect(_on_player_skill_triggered)
 			u.slowmo_requested.connect(_on_slowmo_requested)
 			u.jump_smash_launched.connect(_on_jump_smash_launched)
 			u.jumped.connect(_on_player_jumped)
 			u.landed.connect(_on_player_landed)
+			u.lunged.connect(_on_player_lunged)
+			u.dashed.connect(_on_player_dashed)
 			u.swing_whiffed.connect(_on_swing_whiffed)
+			u.skill_blocked.connect(_on_player_skill_blocked)
+
 			_players.append(u)
+			_players_by_id[next_id] = u
 			_team_players[team].append(u)
 			_home_positions[next_id] = spawns[idx]
-			if human:
+			if slot_peer_id > 0:
+				_player_to_peer[next_id] = slot_peer_id
+
+			if is_local_human:
 				_human_player = u
 				_providers[next_id] = active_human_provider
+			elif is_remote_human:
+				_providers[next_id] = null # Driven by OnlineManager remote InputFrame on Host / snapshots on Client
 			else:
-				_providers[next_id] = BotInputProvider.new()
+				_providers[next_id] = BotInputProvider.new(ai_diff)
 			next_id += 1
+
+
+func _hot_swap_practice_hero(hero_index: int) -> void:
+	if not practice_mode or _human_player == null or _cin_stage != CinStage.NONE:
+		return
+	var ids: Array[String] = HeroSkillDB.HERO_ORDER
+	if hero_index < 0 or hero_index >= ids.size():
+		return
+	var target_oid := ids[hero_index]
+	if _human_player.outfit_id == target_oid:
+		return
+	ProfileStore.unlock_and_equip("outfits", target_oid, 0)
+	var saved_pos := _human_player.global_position
+	_human_player.clear_combat_statuses()
+	_human_player.setup(_human_player.player_id, 0, 0, true, physics_tuning, CatalogDB.get_outfit(target_oid), CatalogDB.get_racket(ProfileStore.get_equipped_racket_id()))
+	_human_player.reset_to(saved_pos)
+	_skill_charge[0] = 100.0
+	_sync_skill_gauges()
+	var sk := _human_player.get_hero_skill_cfg()
+	hud.configure_hero_skill(sk)
+	SwingVFX.spawn_jump_takeoff(self, saved_pos, sk["primary_color"] as Color)
+	AudioManager.play_skill_ready()
+	hud.flash_toast("%s — %s" % [str(sk["hero_name"]), str(sk["badge"])], 1.35, sk["accent_color"] as Color)
+
+
+func _cycle_practice_drill() -> void:
+	if not practice_mode:
+		return
+	_practice_drill = (_practice_drill + 1) % DRILL_NAMES.size()
+	hud.update_practice_drill(DRILL_NAMES[_practice_drill])
+	hud.flash_toast("BÀI TẬP: " + DRILL_NAMES[_practice_drill], 1.35, Color(0.28, 0.94, 1.0))
+	AudioManager.play(&"ui_click", -4.0, 1.15)
+
+
+func _send_quick_emote_by_index(idx: int) -> void:
+	if idx < 0 or idx >= QUICK_EMOTES.size():
+		return
+	var txt := QUICK_EMOTES[idx]
+	if online_match and OnlineManager != null and OnlineManager.is_online_active:
+		OnlineManager.send_quick_emote(txt)
+	else:
+		var pname := str(ProfileStore.data.get("display_name", "BẠN"))
+		_on_net_event_quick_emote(0, pname, txt)
+
+
+func _on_net_event_quick_emote(team: int, sender_name: String, text: String) -> void:
+	AudioManager.play_emote()
+	hud.show_emote_bubble(sender_name, text, team == _local_team)
+
+
+func _sync_skill_gauges() -> void:
+	for p: PlayerUnit in _players:
+		p.skill_ready = _skill_charge[p.team] >= 100.0
+	if hud != null:
+		var my_chg := _skill_charge[_local_team]
+		var opp_chg := _skill_charge[1 - _local_team]
+		hud.update_skill_gauges(my_chg, opp_chg)
+
+
+func _add_skill_charge(team: int, amount: float) -> void:
+	var prev := _skill_charge[team]
+	_skill_charge[team] = clampf(prev + amount, 0.0, 100.0)
+	_sync_skill_gauges()
+	if team == _local_team and prev < 100.0 and _skill_charge[team] >= 100.0 and _human_player != null:
+		var sk := _human_player.get_hero_skill_cfg()
+		AudioManager.play_skill_ready()
+		hud.flash_toast("%s SẴN SÀNG! [Q]" % str(sk["badge"]), 1.35, sk["accent_color"] as Color)
 
 
 func _setup_practice() -> void:
@@ -194,11 +646,39 @@ func _setup_practice() -> void:
 func _feed_practice_shuttle() -> void:
 	if _human_player == null:
 		return
-	var origin := Vector3(randf_range(-1.8, 1.8), 2.0, -4.6)
-	var target := Vector3(clampf(_human_player.global_position.x + randf_range(-1.2, 1.2), -2.2, 2.2), 0.25, randf_range(2.2, 4.8))
+	var origin: Vector3
+	var target: Vector3
+	var tf: float
+	var kind: StringName = &"clear"
+	var drag_sc: float = 1.0
+
+	match _practice_drill:
+		1: # SMASH FEED — high lofty center-mid lob perfect for Jump Smash & Ultimate Skill!
+			origin = Vector3(randf_range(-1.2, 1.2), 1.90, -5.0)
+			target = Vector3(clampf(_human_player.global_position.x + randf_range(-0.65, 0.65), -1.8, 1.8), 0.25, randf_range(2.6, 3.8))
+			tf = 1.48
+			kind = &"clear"
+		2: # NET DROP DRILL — tight short drop near the net for Dash + Net Kill!
+			origin = Vector3(randf_range(-1.6, 1.6), 2.15, -3.6)
+			target = Vector3(randf_range(-1.85, 1.85), 0.20, randf_range(1.15, 2.05))
+			tf = 0.88
+			kind = &"drop"
+		3: # DEFENSE REFLEX — crisp fast mid-court drives!
+			origin = Vector3(randf_range(-1.8, 1.8), 2.05, -3.9)
+			target = Vector3(clampf(_human_player.global_position.x + randf_range(-1.2, 1.2), -2.2, 2.2), 0.25, randf_range(3.2, 5.1))
+			tf = 0.64
+			kind = &"drive"
+			drag_sc = 0.82
+		_: # FREE RALLY
+			origin = Vector3(randf_range(-1.8, 1.8), 2.15, -4.6)
+			target = Vector3(clampf(_human_player.global_position.x + randf_range(-1.05, 1.05), -2.4, 2.4), 0.25, randf_range(2.2, 4.6))
+			tf = 1.32
+			kind = &"clear"
+
 	shuttle.global_position = origin
-	var v := ShuttleSolver.solve_shot_velocity(origin, target, 1.30, physics_tuning)
-	shuttle.launch(v, &"clear", 1.0)
+	var v := ShuttleSolver.solve_shot_velocity(origin, target, tf, physics_tuning, drag_sc)
+	v = ShuttleSolver.ensure_net_clearance(origin, target, v, tf, physics_tuning, mode, drag_sc, 0.22 if _practice_drill == 2 else 0.42)
+	shuttle.launch(v, kind, drag_sc)
 	rules.phase = MatchRules.Phase.RALLY
 	rules.is_serve_flight = false
 	rules.last_hitter_team = 1
@@ -206,16 +686,29 @@ func _feed_practice_shuttle() -> void:
 
 
 func _setup_serve_positions() -> void:
+	_abort_cinematic()
+	_stop_instant_replay()
+	_clear_arena_hazards()
+	_replay_buf.clear()
 	Engine.time_scale = 1.0
 	_slowmo_real_timer = 0.0
 	_rally_hits = 0
-	camera_rig.set_smash_focus(false, Vector3.ZERO)
+	hud.update_rally_streak(0)
+	camera_rig.end_cinematic()
+	if _is_online_host and OnlineManager != null:
+		OnlineManager.flush_remote_actions()
+	if _pc_provider != null:
+		_pc_provider.clear_pending_inputs()
+	if _mobile_provider != null:
+		_mobile_provider.clear_pending_inputs()
 	for p: PlayerUnit in _players:
 		p.reset_to(rules.get_player_serve_position(p.team, p.role_index))
+		if online_match:
+			p.hit_cooldown = 0.24
 
-	# Highlight exact official BWF diagonal service box on floor during SERVE!
-	var box := rules.get_valid_serve_box()
-	court.set_serve_box_highlight(rules.serving_team == 0, box)
+	var target_box := rules.get_valid_serve_box() if rules.serving_team == _local_team else {}
+	var human_stand_box := rules.get_player_serve_box(_human_player.team, _human_player.role_index, 0.0) if _human_player != null else {}
+	court.set_serve_box_highlight(true, target_box, human_stand_box)
 
 	var srv := _get_server()
 	if srv != null:
@@ -232,28 +725,187 @@ func _get_server() -> PlayerUnit:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _replay_playing:
+		if (event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo and ((event as InputEventKey).keycode == KEY_SPACE or (event as InputEventKey).keycode == KEY_ESCAPE)) or (event is InputEventMouseButton and (event as InputEventMouseButton).pressed):
+			_stop_instant_replay()
+			return
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
 			match ke.keycode:
+				KEY_1:
+					_hot_swap_practice_hero(0)
+					return
+				KEY_2:
+					_hot_swap_practice_hero(1)
+					return
+				KEY_3:
+					_hot_swap_practice_hero(2)
+					return
+				KEY_4:
+					_hot_swap_practice_hero(3)
+					return
+				KEY_5:
+					_hot_swap_practice_hero(4)
+					return
+				KEY_6:
+					_hot_swap_practice_hero(5)
+					return
+				KEY_7:
+					_hot_swap_practice_hero(6)
+					return
+				KEY_8:
+					_hot_swap_practice_hero(7)
+					return
+				KEY_9:
+					_hot_swap_practice_hero(8)
+					return
+				KEY_0:
+					_hot_swap_practice_hero(9)
+					return
+				KEY_F1:
+					_send_quick_emote_by_index(0)
+					return
+				KEY_F2:
+					_send_quick_emote_by_index(1)
+					return
+				KEY_F3:
+					_send_quick_emote_by_index(2)
+					return
+				KEY_F4:
+					_send_quick_emote_by_index(3)
+					return
+				KEY_F5:
+					_cycle_practice_drill()
+					return
 				KEY_R:
-					if not hud.is_settings_open():
+					if not online_match and not hud.is_modal_blocking():
 						_on_reset_pressed()
 					return
 				KEY_ESCAPE:
 					if hud.is_settings_open():
 						hud.close_settings()
 						return
-					Engine.time_scale = 1.0
-					AudioManager.set_crowd_ambience(false)
-					GameBus.request_return_to_title.emit()
+					if hud.is_result_open():
+						return
+					hud.toggle_pause()
 					return
-	if _pc_provider != null and not hud.is_settings_open():
+	if _pc_provider != null and not hud.is_modal_blocking():
 		_pc_provider.handle_desktop_event(event)
 
 
+func _abort_cinematic() -> void:
+	if _cin_actor != null and is_instance_valid(_cin_actor):
+		_cin_actor.exit_skill_cinematic()
+	_cin_stage = CinStage.NONE
+	_cin_timer = 0.0
+	_cin_actor = null
+	_cin_mid_burst_done = false
+	AudioManager.set_cinematic_duck(false)
+	if camera_rig != null:
+		camera_rig.end_cinematic()
+	if hud != null:
+		hud.hide_skill_cutin()
+
+
+func _on_player_skill_blocked(player: PlayerUnit, reason: String) -> void:
+	if player == _human_player and hud != null and reason != "":
+		hud.flash_toast(reason, 1.05, UIPalette.ACCENT_AMBER)
+
+
+func _on_player_skill_triggered(player: PlayerUnit, skill_cfg: Dictionary, aim_world: Vector2, has_aim: bool) -> void:
+	if _cin_stage != CinStage.NONE:
+		# Allow epic opposing-team Counter-Skill CLASH during CHASE!
+		if _cin_stage == CinStage.CHASE and (_cin_actor == null or _cin_actor.team != player.team):
+			_abort_cinematic()
+			Engine.time_scale = 1.0
+		else:
+			return
+	if _is_online_host:
+		OnlineManager.broadcast_event_skill_triggered(player.player_id, skill_cfg["skill_id"] as StringName, aim_world, has_aim)
+	_start_skill_cinematic(player, skill_cfg, aim_world, has_aim)
+
+
+func _start_skill_cinematic(player: PlayerUnit, skill_cfg: Dictionary, aim_world: Vector2, has_aim: bool) -> void:
+	_set_focus_mode(false)
+	_cin_is_clash = shuttle.active_skill_id != &"" and rules.last_hitter_team != player.team
+	_skill_charge[player.team] = 0.0
+	_sync_skill_gauges()
+	if player == _human_player:
+		_skills_used += 1
+		ProfileStore.unlock_achievement("skill_unleashed")
+		if _cin_is_clash:
+			ProfileStore.unlock_achievement("clash_legend")
+
+	_cin_actor = player
+	_cin_skill_cfg = skill_cfg
+	var sid: StringName = skill_cfg["skill_id"]
+	_cin_stage = CinStage.CUTIN
+	_cin_duration = 0.78 if sid == &"dragon_thunder" else 1.12
+	_cin_timer = _cin_duration
+	_cin_mid_burst_done = false
+	_slowmo_real_timer = 0.0
+	Engine.time_scale = 0.035
+
+	player.enter_skill_cinematic(aim_world, has_aim, shuttle)
+	var prim: Color = skill_cfg["primary_color"]
+	var acc: Color = skill_cfg["accent_color"]
+	SwingVFX.spawn_skill_aura_burst(self, player.global_position, prim, acc)
+
+	# Bespoke Archetype Activation Effects!
+	if sid == &"dragon_thunder":
+		# Super-Saiyan Transformation Buff (8.5s Golden Dragon Overdrive!)
+		player.set_overdrive(8.5)
+		SkillDomainVFX.attach_overdrive_aura(player, 8.5)
+		if _is_online_host:
+			OnlineManager.broadcast_event_status(player.player_id, &"overdrive", 8.5)
+		hud.flash_toast("⚡ LONG THẦN GIÁC TỈNH (8.5s)!", 1.6, acc)
+	elif sid == &"plasma_zigzag":
+		# Global Thunder Blink Lightning Teleport across the court!
+		SkillDomainVFX.spawn_thunder_blink(self, player.last_blink_origin, player.global_position)
+		hud.flash_toast("⚡ THUẤN THÂN LÔI ẢNH!", 1.45, acc)
+	elif sid == &"imperial_phoenix":
+		# Miracle Ground-Rescue with Blazing 3D Golden Phoenix Wings!
+		SkillDomainVFX.attach_phoenix_wings(player, 3.2)
+		hud.flash_toast("👑 PHƯỢNG HOÀNG NIẾT BÀN!", 1.45, acc)
+
+	if _cin_is_clash:
+		SwingVFX.spawn_skill_aura_burst(self, player.global_position, Color(1.0, 0.86, 0.24), Color.WHITE)
+		hud.flash_toast("⚔️ PHẢN TUYỆT KỸ!!", 1.55, Color(1.0, 0.88, 0.24))
+		AudioManager.play_clutch_counter()
+	camera_rig.start_skill_cutin(player, player.team, skill_cfg["cam_preset"] as StringName, _cin_duration)
+	hud.show_skill_cutin(skill_cfg, player.team == _local_team)
+	court.trigger_arena_hype(prim, acc, 1.8)
+	court.trigger_smash_hype()
+	_sync_jumbotron(("⚔️ PHẢN TUYỆT KỸ · " if _cin_is_clash else "") + str(skill_cfg.get("title", "ULTIMATE")), acc)
+	AudioManager.play_skill_charge()
+	if not _is_dedicated_host:
+		if _cin_is_clash:
+			_say_blv(&"clash", 3)
+		elif sid == &"dragon_thunder":
+			_say_blv(&"sk_od", 2)
+		elif sid == &"plasma_zigzag":
+			_say_blv(&"sk_blink", 2)
+		elif sid == &"phantom_mirage":
+			_say_blv(&"sk_clone", 2)
+		elif sid == &"gravity_nova":
+			_say_blv(&"sk_portal", 2)
+		elif sid == &"glacier_freeze" or sid == &"sakura_tempest":
+			_say_blv(&"sk_domain", 2)
+		elif sid == &"imperial_phoenix":
+			_say_blv(&"sk_phoenix", 2)
+		elif sid == &"venom_cobra":
+			_say_blv(&"sk_vampire", 2)
+		else:
+			_say_blv(&"sk_pow", 2)
+	if player == _human_player and UserSettings.haptics_enabled:
+		Input.vibrate_handheld(45)
+
+
 func _on_slowmo_requested(scale: float, real_duration: float, zoom_punch: float) -> void:
-	_slowmo_target_scale = clampf(scale, 0.20, 1.0)
+	if _cin_stage != CinStage.NONE or online_match:
+		return # Keep online match clock 100% deterministic (only synchronized Ultimate Cut-ins alter time_scale!)
+	_slowmo_target_scale = clampf(scale, 0.22, 1.0)
 	_slowmo_real_timer = maxf(_slowmo_real_timer, real_duration)
 	Engine.time_scale = _slowmo_target_scale
 	if zoom_punch > 0.0:
@@ -261,58 +913,269 @@ func _on_slowmo_requested(scale: float, real_duration: float, zoom_punch: float)
 
 
 func _on_jump_smash_launched(player: PlayerUnit, ground_pos: Vector3) -> void:
+	if _is_online_host:
+		OnlineManager.broadcast_event_player_fx(player.player_id, &"jump_smash", ground_pos)
 	SwingVFX.spawn_jump_takeoff(self, ground_pos, Color(1.0, 0.68, 0.16))
-	AudioManager.play(&"drop", -4.0, 1.38)
-	if player.is_human:
+	SwingVFX.spawn_dust_puff(self, ground_pos)
+	AudioManager.play_jump(true)
+	if player == _human_player and _cin_stage == CinStage.NONE:
 		camera_rig.set_smash_focus(true, ground_pos + Vector3(0.0, 1.85, 0.0))
 
 
 func _on_player_jumped(player: PlayerUnit, ground_pos: Vector3, smash_window: bool) -> void:
+	if _is_online_host:
+		OnlineManager.broadcast_event_player_fx(player.player_id, &"jump", ground_pos, Vector3.ZERO, smash_window)
 	var ring_col := Color(1.0, 0.68, 0.16) if smash_window else Color(0.86, 0.94, 1.0)
 	SwingVFX.spawn_jump_takeoff(self, ground_pos, ring_col)
-	AudioManager.play(&"drop", -5.0, 1.42 if smash_window else 1.25)
-	if player.is_human and smash_window:
+	SwingVFX.spawn_dust_puff(self, ground_pos)
+	AudioManager.play_jump(smash_window)
+	if player == _human_player and smash_window and _cin_stage == CinStage.NONE:
 		camera_rig.set_smash_focus(true, ground_pos + Vector3(0.0, 1.85, 0.0))
 
 
-func _on_player_landed(player: PlayerUnit) -> void:
-	if player.is_human:
+func _on_player_landed(player: PlayerUnit, ground_pos: Vector3) -> void:
+	SwingVFX.spawn_dust_puff(self, ground_pos)
+	if player == _human_player and _cin_stage == CinStage.NONE:
 		_slowmo_real_timer = 0.0
 		Engine.time_scale = 1.0
 		camera_rig.set_smash_focus(false, Vector3.ZERO)
 
 
+func _on_player_lunged(_player: PlayerUnit, ground_pos: Vector3, move_dir: Vector3) -> void:
+	SwingVFX.spawn_dust_puff(self, ground_pos, move_dir)
+
+
+func _on_player_dashed(player: PlayerUnit, ground_pos: Vector3, move_dir: Vector3) -> void:
+	if _is_online_host:
+		OnlineManager.broadcast_event_player_fx(player.player_id, &"dash", ground_pos, move_dir)
+	SwingVFX.spawn_dust_puff(self, ground_pos, move_dir)
+	SwingVFX.spawn_jump_takeoff(self, ground_pos, Color(0.28, 0.92, 1.0))
+	AudioManager.play_dash()
+	if player == _human_player:
+		camera_rig.add_shake(0.06, 0.18)
+
+
 func _on_swing_whiffed(player: PlayerUnit) -> void:
-	if player.is_human:
+	if _is_online_host:
+		OnlineManager.broadcast_event_player_fx(player.player_id, &"whiff", player.global_position, Vector3.ZERO, player.is_swing_backhand())
+	if player == _human_player and _cin_stage == CinStage.NONE:
 		camera_rig.set_smash_focus(false, Vector3.ZERO)
-	# Subtle air-whoosh arc when swinging out of reach (honest feedback!)
 	var arc_pos := player.global_position + Vector3(0.0, 1.05, 0.0)
 	SwingVFX.spawn_racket_arc(self, arc_pos, 0.0 if player.team == 0 else PI, Color(0.82, 0.90, 0.98), false, player.is_swing_backhand())
-	AudioManager.play(&"drop", -8.0, 0.72)
+	AudioManager.play(&"jump_whoosh", -6.5, 1.25)
+
+
+func _on_shuttle_net_clipped(pos: Vector3, intensity: float, event_kind: StringName) -> void:
+	if _is_online_host:
+		OnlineManager.broadcast_event_net_clipped(pos, intensity, event_kind)
+	_apply_net_clipped_visual(pos, intensity, event_kind)
+
+
+func _apply_net_clipped_visual(pos: Vector3, intensity: float, event_kind: StringName) -> void:
+	var dir_z := 1.0 if shuttle.velocity.z >= 0.0 else -1.0
+	court.trigger_net_ripple(pos, intensity, dir_z)
+	ImpactVFX.spawn(self, pos, Color(0.96, 0.98, 1.0), intensity > 0.9)
+	GameBus.net_clipped.emit(pos)
+	if event_kind == &"cord_over" and not practice_mode:
+		hud.flash_toast("LEO LƯỚI!", 0.78, Color(1.0, 0.92, 0.42))
+		_say_blv(&"cord", 1)
+
+
+func _on_shuttle_under_net(pos: Vector3) -> void:
+	ImpactVFX.spawn(self, pos, Color(1.0, 0.42, 0.36), false)
+	GameBus.net_clipped.emit(pos)
+	if _cin_stage != CinStage.NONE:
+		_abort_cinematic()
+		Engine.time_scale = 1.0
+	if practice_mode:
+		_practice_feed_timer = 0.80
+		return
+	rules.on_shuttle_under_net()
+	_handle_post_point_rules()
+
+
+func _on_shuttle_phantom_braked(pos: Vector3) -> void:
+	var sk := HeroSkillDB.get_skill_by_id(&"phantom_mirage")
+	SwingVFX.spawn_mirage_ring(self, pos, sk["primary_color"] as Color, sk["accent_color"] as Color)
+	AudioManager.play_phantom_brake()
+
+
+func _on_shuttle_plasma_flipped(pos: Vector3) -> void:
+	var sk := HeroSkillDB.get_skill_by_id(&"plasma_zigzag")
+	SwingVFX.spawn_mirage_ring(self, pos, sk["primary_color"] as Color, sk["accent_color"] as Color)
+	AudioManager.play_plasma_flip()
+
+
+func _on_shuttle_portal_warped(entry_pos: Vector3, exit_pos: Vector3) -> void:
+	if _is_online_host:
+		OnlineManager.broadcast_event_portal_warp(entry_pos, exit_pos)
+	# Nova Sora: Open Twin Cosmic Black-Hole Wormholes when the shuttle warps across space!
+	var sk := HeroSkillDB.get_skill_by_id(&"gravity_nova")
+	var prim: Color = sk["primary_color"]
+	var acc: Color = sk["accent_color"]
+	SkillDomainVFX.spawn_cosmic_portal(self, entry_pos, false, 1.25)
+	SkillDomainVFX.spawn_cosmic_portal(self, exit_pos, true, 1.40)
+	SwingVFX.spawn_mirage_ring(self, entry_pos, prim, acc)
+	SwingVFX.spawn_mirage_ring(self, exit_pos, acc, prim)
+	AudioManager.play_plasma_flip()
+	camera_rig.add_shake(0.24, 0.45)
+	hud.flash_toast("🌌 XUYÊN HỐ ĐEN KHÔNG GIAN!", 1.15, acc)
+
+
+func _clear_arena_hazards() -> void:
+	for hz: SkillDomainVFX in _active_hazards:
+		if hz != null and is_instance_valid(hz):
+			hz.queue_free()
+	_active_hazards.clear()
+
+
+func _step_arena_hazards(dt: float) -> void:
+	if _active_hazards.is_empty():
+		return
+	var alive: Array[SkillDomainVFX] = []
+	for hz: SkillDomainVFX in _active_hazards:
+		if hz == null or not is_instance_valid(hz):
+			continue
+		alive.append(hz)
+		var opp_team := 1 - hz.owner_team
+		for opp: PlayerUnit in _typed_team(opp_team):
+			var d_vec := Vector2(opp.global_position.x - hz.global_position.x, opp.global_position.z - hz.global_position.z)
+			var dist := d_vec.length()
+			if hz.kind == SkillDomainVFX.EffectKind.LAVA_CRATER and dist <= hz.radius:
+				opp.set_chill_slow(0.35)
+			elif hz.kind == SkillDomainVFX.EffectKind.TOXIC_POOL and dist <= hz.radius:
+				opp.set_chill_slow(0.40)
+				_skill_charge[opp_team] = maxf(0.0, _skill_charge[opp_team] - 5.0 * dt)
+				_sync_skill_gauges()
+			elif hz.kind == SkillDomainVFX.EffectKind.TORNADO_VORTEX and dist <= hz.radius:
+				var tangent := Vector2(-d_vec.y, d_vec.x).normalized() if dist > 0.15 else Vector2(1.0, 0.0)
+				var push := (tangent * 2.6 + d_vec.normalized() * 1.4) if dist > 0.15 else Vector2(3.2, 0.0)
+				opp.apply_external_push(push)
+	_active_hazards = alive
+
+
+func _process(_delta: float) -> void:
+	var now_usec := Time.get_ticks_usec()
+	var real_dt := clampf((now_usec - _last_frame_usec) / 1000000.0, 0.001, 0.05) if _last_frame_usec > 0 else 0.016
+	_last_frame_usec = now_usec
+
+	if not online_match and hud != null and (hud.is_settings_open() or hud.is_paused()):
+		return
+
+	var default_p := Vector3(0.0, 0.0, 3.5 if _local_team == 0 else -3.5)
+	var ppos := _human_player.global_position if _human_player != null else default_p
+
+	# 0. Step Pending Highlight Replay Transition (Beat 1: brief live celebration -> Beat 2: clean Broadcast Replay!)
+	if _pending_replay_timer > 0.0:
+		_pending_replay_timer -= real_dt
+		if _pending_replay_timer <= 0.0:
+			_start_instant_replay(_pending_replay_team, _pending_replay_kmh)
+
+	# 0b. Step Instant Replay Slow-Mo Playback if active!
+	if _replay_playing:
+		_step_instant_replay(real_dt)
+		camera_rig.update_rig(real_dt, shuttle.global_position, ppos)
+		court.step_arena(real_dt, shuttle.global_position, _rally_hits)
+		return
+
+	# 1. Step 4-Beat Hero Ultimate Skill Cinematic Director at full unscaled frame rate!
+	if _cin_stage == CinStage.CUTIN:
+		_cin_timer -= real_dt
+		if _cin_actor != null and is_instance_valid(_cin_actor):
+			_cin_actor.step_skill_charge_visual(real_dt)
+			if not _cin_mid_burst_done and _cin_timer <= _cin_duration * 0.48:
+				_cin_mid_burst_done = true
+				SwingVFX.spawn_skill_aura_burst(self, _cin_actor.global_position, _cin_skill_cfg["primary_color"] as Color, _cin_skill_cfg["accent_color"] as Color)
+				camera_rig.add_shake(0.14, 0.35)
+		if _cin_timer <= 0.0:
+			# Iron Ren Dragon Overdrive is a pure Transformation Buff — return straight to live rally!
+			if _cin_skill_cfg.get("skill_id", &"") == &"dragon_thunder":
+				AudioManager.play_skill_impact(&"dragon_thunder")
+				hud.flash_impact(Color(1.0, 0.90, 0.35), 0.35, 0.20)
+				camera_rig.add_shake(0.30, 0.55)
+				_abort_cinematic()
+				Engine.time_scale = 1.0
+			else:
+				_cin_stage = CinStage.WINDUP
+				_cin_duration = 0.22
+				_cin_timer = _cin_duration
+				Engine.time_scale = 0.14
+				if _cin_actor != null and is_instance_valid(_cin_actor):
+					_cin_actor.enter_skill_windup()
+					camera_rig.start_skill_windup(_cin_actor, _cin_actor.team, _cin_duration)
+	elif _cin_stage == CinStage.WINDUP:
+		_cin_timer -= real_dt
+		var wp := 1.0 - clampf(_cin_timer / maxf(_cin_duration, 0.01), 0.0, 1.0)
+		if _cin_actor != null and is_instance_valid(_cin_actor):
+			_cin_actor.step_skill_windup_visual(real_dt, wp)
+		if _cin_timer <= 0.0:
+			_cin_stage = CinStage.IMPACT
+			_cin_duration = 0.22
+			_cin_timer = _cin_duration
+			Engine.time_scale = 0.24
+			if not _is_online_client and _cin_actor != null and is_instance_valid(_cin_actor):
+				_cin_actor.execute_skill_strike(shuttle, mode, rules)
+	elif _cin_stage == CinStage.IMPACT:
+		_cin_timer -= real_dt
+		if _cin_timer <= 0.0:
+			_cin_stage = CinStage.CHASE
+			_cin_duration = 0.76
+			_cin_timer = _cin_duration
+			Engine.time_scale = 0.34
+			var team_idx := _cin_actor.team if (_cin_actor != null and is_instance_valid(_cin_actor)) else 0
+			camera_rig.start_skill_chase(shuttle.velocity, team_idx, _cin_duration)
+			hud.set_speedlines(0.38, _cin_skill_cfg.get("primary_color", Color.WHITE) as Color)
+	elif _cin_stage == CinStage.CHASE:
+		_cin_timer -= real_dt
+		var cp := 1.0 - clampf(_cin_timer / maxf(_cin_duration, 0.01), 0.0, 1.0)
+		Engine.time_scale = lerpf(0.34, 0.86, cp * cp)
+		if _cin_timer <= 0.0:
+			_abort_cinematic()
+			Engine.time_scale = 1.0
+
+	# 2. Unscaled Hitstop & Regular Jump-Smash Slow-Mo Recovery!
+	if _hitstop_timer > 0.0:
+		_hitstop_timer = maxf(0.0, _hitstop_timer - real_dt)
+
+	if _cin_stage == CinStage.NONE:
+		if _focus_active:
+			_skill_charge[_local_team] = maxf(0.0, _skill_charge[_local_team] - 28.0 * real_dt)
+			_sync_skill_gauges()
+			Engine.time_scale = lerpf(Engine.time_scale, 0.44, 1.0 - exp(-18.0 * real_dt))
+			if _skill_charge[_local_team] <= 2.0 or rules.phase != MatchRules.Phase.RALLY:
+				_set_focus_mode(false)
+		elif _slowmo_real_timer > 0.0:
+			_slowmo_real_timer -= real_dt
+			if _slowmo_real_timer <= 0.0:
+				Engine.time_scale = 1.0
+				camera_rig.set_smash_focus(false, Vector3.ZERO)
+		elif Engine.time_scale < 0.99:
+			Engine.time_scale = lerpf(Engine.time_scale, 1.0, 1.0 - exp(-16.0 * real_dt))
+			if Engine.time_scale > 0.98:
+				Engine.time_scale = 1.0
+
+	# 3. Update Camera & Stadium at smooth unscaled FPS!
+	camera_rig.update_rig(real_dt, shuttle.global_position, ppos)
+	court.step_arena(real_dt, shuttle.global_position, _rally_hits)
+
+	# 4. Update Dash Cooldown indicator on HUD!
+	if _human_player != null and hud != null:
+		hud.update_dash_ready(_human_player.dash_cooldown <= 0.0, 1.0 - clampf(_human_player.dash_cooldown / 0.65, 0.0, 1.0))
 
 
 func _physics_process(delta: float) -> void:
-	# Unscaled real-time slow-motion recovery so Engine.time_scale always snaps cleanly back to 1.0!
-	var real_dt := delta / maxf(Engine.time_scale, 0.05)
-	if _slowmo_real_timer > 0.0:
-		_slowmo_real_timer -= real_dt
-		if _slowmo_real_timer <= 0.0:
-			Engine.time_scale = 1.0
-			camera_rig.set_smash_focus(false, Vector3.ZERO)
-	elif Engine.time_scale < 0.99:
-		Engine.time_scale = lerpf(Engine.time_scale, 1.0, 1.0 - exp(-18.0 * real_dt))
-		if Engine.time_scale > 0.98:
-			Engine.time_scale = 1.0
-
-	if hud != null and hud.is_settings_open():
+	if _replay_playing:
+		return
+	if not online_match and hud != null and (hud.is_settings_open() or hud.is_paused()):
 		return
 
-	var ppos := _human_player.global_position if _human_player != null else Vector3(0.0, 0.0, 3.5)
+	# Online Client path: send local inputs at 60Hz, interpolate remote snapshots, predict shuttle smoothly!
+	if _is_online_client:
+		_step_online_client(delta)
+		return
 
-	if _hitstop_timer > 0.0:
-		_hitstop_timer = maxf(0.0, _hitstop_timer - real_dt)
-		camera_rig.update_rig(real_dt, shuttle.global_position, ppos)
-		court.step_crowd(real_dt, shuttle.global_position, _rally_hits)
+	# Freeze physics cleanly during Cut-in, Windup, and Impact Hitstop!
+	if _cin_stage == CinStage.CUTIN or _cin_stage == CinStage.WINDUP or _hitstop_timer > 0.0:
 		return
 
 	if practice_mode and not shuttle.active_in_flight:
@@ -321,51 +1184,148 @@ func _physics_process(delta: float) -> void:
 			_feed_practice_shuttle()
 
 	if not practice_mode and (rules.phase == MatchRules.Phase.POINT_SCORED or rules.phase == MatchRules.Phase.SET_OVER or rules.phase == MatchRules.Phase.MATCH_OVER):
-		rules.phase_timer -= delta
 		for p: PlayerUnit in _players:
 			p.step_settle(delta)
 		shuttle.step_physics(delta, mode, rules)
-		camera_rig.update_rig(real_dt, shuttle.global_position, ppos)
-		court.step_crowd(real_dt, shuttle.global_position, _rally_hits)
+		if _is_online_host:
+			OnlineManager.flush_remote_actions()
+			_maybe_broadcast_snapshot(delta)
+		if rules.phase == MatchRules.Phase.MATCH_OVER:
+			return
+		# Hold serve transition cleanly while Beat-1 celebration -> Beat-2 replay is scheduled!
+		if _pending_replay_timer > 0.0:
+			return
+		rules.phase_timer -= delta
 		if rules.phase_timer <= 0.0:
-			if rules.phase == MatchRules.Phase.MATCH_OVER:
-				_match_recorded = false
-				rules.reset_match(mode)
-			elif rules.phase == MatchRules.Phase.SET_OVER:
+			if rules.phase == MatchRules.Phase.SET_OVER:
 				rules.start_next_set()
 			else:
 				rules.start_serve()
 			GameBus.serve_ready.emit()
 			_setup_serve_positions()
-			hud.update_scoreboard(rules)
+			hud.update_scoreboard(rules, _local_team)
+			_refresh_drama_and_jumbotron()
+			if _is_online_host:
+				OnlineManager.broadcast_event_serve_reset({
+					"srv_team": rules.serving_team,
+					"srv_role": rules.serving_role,
+					"scores": [rules.scores[0], rules.scores[1]],
+					"sets": [rules.sets[0], rules.sets[1]],
+					"cur_set": rules.current_set,
+				})
 		return
 
 	var tick := session.advance_tick()
+	_step_arena_hazards(delta)
 	var srv := _get_server()
 
 	for p: PlayerUnit in _players:
-		var prov: InputProvider = _providers[p.player_id]
-		var ctx := {
-			"tick": tick,
-			"player": p,
-			"teammates": _typed_team(p.team),
-			"shuttle": shuttle,
-			"mode": mode,
-			"rules": rules,
-			"home_pos": _home_positions[p.player_id],
-			"is_server": (not practice_mode) and p == srv,
-			"hud": hud,
-			"camera_rig": camera_rig,
-			"viewport": get_viewport(),
-		}
-		var inp := prov.sample(delta, ctx)
-		if p.is_human:
-			session.submit_local_input(p.player_id, inp)
+		var inp: InputFrame
+		var prov: InputProvider = _providers.get(p.player_id, null)
+		if prov != null:
+			var ctx := {
+				"tick": tick,
+				"player": p,
+				"teammates": _typed_team(p.team),
+				"opponents": _typed_team(1 - p.team),
+				"shuttle": shuttle,
+				"mode": mode,
+				"rules": rules,
+				"home_pos": _home_positions[p.player_id],
+				"is_server": (not practice_mode) and p == srv,
+				"hud": hud,
+				"camera_rig": camera_rig,
+				"viewport": get_viewport(),
+			}
+			inp = prov.sample(delta, ctx)
+			if p == _human_player:
+				session.submit_local_input(p.player_id, inp)
+				if not online_match and _cin_stage == CinStage.NONE:
+					var want_focus := inp.has_action(InputFrame.ACTION_FOCUS) and rules.phase == MatchRules.Phase.RALLY and shuttle.active_in_flight and _skill_charge[_local_team] >= (4.0 if _focus_active else 25.0)
+					if want_focus != _focus_active:
+						_set_focus_mode(want_focus)
+		elif _is_online_host and _player_to_peer.has(p.player_id):
+			inp = OnlineManager.consume_remote_input(int(_player_to_peer[p.player_id]))
+		else:
+			inp = InputFrame.new()
 		p.step_simulation(delta, inp, shuttle, mode, rules, (not practice_mode) and p == srv)
 
 	shuttle.step_physics(delta, mode, rules)
-	camera_rig.update_rig(real_dt, shuttle.global_position, ppos)
-	court.step_crowd(real_dt, shuttle.global_position, _rally_hits)
+
+	if not online_match and not practice_mode and rules.phase == MatchRules.Phase.RALLY:
+		_record_replay_frame()
+
+	if _is_online_host:
+		_maybe_broadcast_snapshot(delta)
+
+
+func _step_online_client(delta: float) -> void:
+	var tick := session.advance_tick()
+	# 1. Sample local player's input & stream at 60Hz to Authoritative Host!
+	if _human_player != null:
+		var prov: InputProvider = _providers.get(_human_player.player_id, null)
+		if prov != null:
+			var ctx := {
+				"tick": tick,
+				"player": _human_player,
+				"teammates": _typed_team(_human_player.team),
+				"opponents": _typed_team(1 - _human_player.team),
+				"shuttle": shuttle,
+				"mode": mode,
+				"rules": rules,
+				"home_pos": _home_positions[_human_player.player_id],
+				"is_server": rules.phase == MatchRules.Phase.SERVE and _human_player == _get_server(),
+				"hud": hud,
+				"camera_rig": camera_rig,
+				"viewport": get_viewport(),
+			}
+			var inp := prov.sample(delta, ctx)
+			_human_player.update_local_aim_reticle(inp.aim_world, inp.has_aim)
+			# Keep sending inputs during IMPACT/CHASE so Online defenders can move, dash, return & Counter-Clash!
+			if _cin_stage != CinStage.CUTIN and _cin_stage != CinStage.WINDUP:
+				OnlineManager.send_local_input(inp, delta)
+
+	if _cin_stage == CinStage.CUTIN or _cin_stage == CinStage.WINDUP or _hitstop_timer > 0.0:
+		return
+
+	# 2. Interpolate all players smoothly toward latest authoritative snapshot!
+	for p: PlayerUnit in _players:
+		if _remote_player_targets.has(p.player_id):
+			var st := _remote_player_targets[p.player_id] as Dictionary
+			p.dash_cooldown = float(st.get("dash_cd", 0.0))
+			p.apply_remote_snapshot(delta, st["pos"] as Vector3, st["vel_xz"] as Vector2, bool(st["grounded"]), shuttle)
+
+	# 3. Predict shuttle smoothly on Client (visual-only, zero local scoring faults)
+	shuttle.step_physics(delta, mode, rules)
+
+
+func _maybe_broadcast_snapshot(delta: float) -> void:
+	_net_snap_accum += delta
+	if _net_snap_accum < (1.0 / 40.0):
+		return
+	_net_snap_accum = 0.0
+	var pl_list: Array = []
+	for p: PlayerUnit in _players:
+		pl_list.append([p.player_id, p.global_position, p.vel_xz, p.is_grounded, p.dash_cooldown])
+	var snap := {
+		"s_pos": shuttle.global_position,
+		"s_vel": shuttle.velocity,
+		"s_act": shuttle.active_in_flight,
+		"s_toss": shuttle.is_serve_toss,
+		"s_age": shuttle.flight_age,
+		"pl": pl_list,
+		"chg": [_skill_charge[0], _skill_charge[1]],
+		"rally": _rally_hits,
+		"ph": int(rules.phase),
+		"st": rules.serving_team,
+		"sr": rules.serving_role,
+		"sf": rules.is_serve_flight,
+		"lh": rules.last_hitter_team,
+		"sc": [rules.scores[0], rules.scores[1]],
+		"sets": [rules.sets[0], rules.sets[1]],
+		"cs": rules.current_set,
+	}
+	OnlineManager.broadcast_world_snapshot(snap)
 
 
 func _typed_team(team: int) -> Array[PlayerUnit]:
@@ -375,55 +1335,290 @@ func _typed_team(team: int) -> Array[PlayerUnit]:
 	return list
 
 
-func _on_player_struck_shuttle(player: PlayerUnit, contact_pos: Vector3, new_vel: Vector3, shot_kind: StringName, drag_sc: float, is_jump_smash: bool) -> void:
-	# Snap out of jump/windup slow-mo right on impact for explosive speed-contrast shock!
-	if player.is_human:
-		_slowmo_real_timer = 0.0
-		Engine.time_scale = 1.0
-		camera_rig.set_smash_focus(false, Vector3.ZERO)
+func _on_player_struck_shuttle(
+	player: PlayerUnit,
+	contact_pos: Vector3,
+	new_vel: Vector3,
+	shot_kind: StringName,
+	drag_sc: float,
+	is_jump_smash: bool,
+	skill_id: StringName,
+	curve_ax: float,
+	phantom_brake_t: float,
+	phantom_brake_d: float,
+	is_perfect: bool,
+	shot_tag: String,
+	zigzag_flip_t: float,
+	gravity_boost_t: float,
+	gravity_boost_m: float
+) -> void:
+	var is_skill := skill_id != &""
+	var was_returning_enemy_skill := (not is_skill) and shuttle.active_skill_id != &"" and rules.last_hitter_team != player.team
 
-	var is_heavy := shot_kind == &"smash"
+	if _is_online_host:
+		OnlineManager.broadcast_event_struck({
+			"pid": player.player_id,
+			"cpos": contact_pos,
+			"vel": new_vel,
+			"kind": String(shot_kind),
+			"drag": drag_sc,
+			"js": is_jump_smash,
+			"bh": player.is_swing_backhand(),
+			"sk": String(skill_id),
+			"cax": curve_ax,
+			"pbt": phantom_brake_t,
+			"pbd": phantom_brake_d,
+			"perf": is_perfect,
+			"tag": shot_tag,
+			"zft": zigzag_flip_t,
+			"gbt": gravity_boost_t,
+			"gbm": gravity_boost_m,
+			"ctr": was_returning_enemy_skill,
+			"is_srv": rules.phase == MatchRules.Phase.SERVE,
+		})
+
+	_apply_struck_fx_and_rules(
+		player, contact_pos, new_vel, shot_kind, drag_sc, is_jump_smash,
+		skill_id, curve_ax, phantom_brake_t, phantom_brake_d,
+		is_perfect, shot_tag, zigzag_flip_t, gravity_boost_t, gravity_boost_m,
+		was_returning_enemy_skill, false
+	)
+
+
+func _apply_struck_fx_and_rules(
+	player: PlayerUnit,
+	contact_pos: Vector3,
+	new_vel: Vector3,
+	shot_kind: StringName,
+	drag_sc: float,
+	is_jump_smash: bool,
+	skill_id: StringName,
+	curve_ax: float,
+	phantom_brake_t: float,
+	phantom_brake_d: float,
+	is_perfect: bool,
+	shot_tag: String,
+	zigzag_flip_t: float,
+	gravity_boost_t: float,
+	gravity_boost_m: float,
+	was_returning_enemy_skill: bool,
+	from_network_client: bool
+) -> void:
+	var is_skill := skill_id != &""
+	var is_local_actor := player == _human_player
+
+	if not is_skill:
+		if _cin_stage != CinStage.NONE:
+			_abort_cinematic()
+			Engine.time_scale = 1.0
+		if is_local_actor:
+			_slowmo_real_timer = 0.0
+			Engine.time_scale = 1.0
+			camera_rig.set_smash_focus(false, Vector3.ZERO)
+
+	var is_heavy := shot_kind == &"smash" or is_skill
 	var fx_col := Color(1.0, 0.58, 0.12) if is_jump_smash else (Color(1.0, 0.80, 0.20) if is_heavy else (Color(0.20, 0.94, 0.72) if shot_kind == &"drop" else Color(0.94, 0.98, 1.0)))
 
-	# Dual-layer curved racket slash crescent + sonic shockwaves + hit flash + spark needles!
-	var arc_origin := player.global_position + Vector3(0.0, 1.18 if is_jump_smash else 1.04, 0.0)
-	SwingVFX.spawn_racket_arc(self, arc_origin, 0.0 if player.team == 0 else PI, fx_col, is_heavy, player.is_swing_backhand())
-	SwingVFX.spawn_contact(self, contact_pos, new_vel, fx_col, is_heavy, is_jump_smash)
+	if is_skill:
+		var sk := HeroSkillDB.get_skill_by_id(skill_id)
+		var prim: Color = sk["primary_color"]
+		var acc: Color = sk["accent_color"]
+		var arc_origin := player.global_position + Vector3(0.0, 1.25, 0.0)
+		SwingVFX.spawn_racket_arc(self, arc_origin, 0.0 if player.team == 0 else PI, prim, true, player.is_swing_backhand())
+		SwingVFX.spawn_skill_explosion(self, contact_pos, new_vel, prim, acc)
+		camera_rig.trigger_skill_impact(contact_pos, new_vel, player.team, 0.22)
+		hud.flash_impact(acc, 0.42, 0.22)
+		hud.set_speedlines(0.95, prim)
+		AudioManager.play_skill_impact(skill_id)
+		_hitstop_timer = 0.11
 
+		# Bespoke 3D World Mechanics & Status Effects for Every Hero Archetype!
+		var opp_team := 1 - player.team
+		var opp_half_z := -3.5 if player.team == 0 else 3.5
+		if skill_id == &"glacier_freeze":
+			# FROST YUKI: Freeze the ENTIRE opponent half-court + LOCK opponent Dash for 4.0s!
+			_active_hazards.append(SkillDomainVFX.spawn_glacier_domain(self, opp_team, player.team, 6.0))
+			hud.flash_toast("❄ LÃNH ĐỊA BĂNG PHONG · KHÓA DASH!", 1.55, acc)
+			if not from_network_client:
+				for opp: PlayerUnit in _typed_team(opp_team):
+					opp.set_chill_slow(4.8)
+					opp.set_dash_locked(4.0)
+					SwingVFX.spawn_mirage_ring(self, opp.global_position + Vector3(0.0, 0.5, 0.0), prim, acc)
+					if _is_online_host:
+						OnlineManager.broadcast_event_chill_applied(opp.player_id, 4.8)
+						OnlineManager.broadcast_event_status(opp.player_id, &"dash_lock", 4.0)
+		elif skill_id == &"sakura_tempest":
+			# SAKURA MEI: Open Swirling 3D Petal Time-Domain (Enemy -40% Time-Slow, Mei +14% Haste!)
+			_active_hazards.append(SkillDomainVFX.spawn_sakura_domain(self, opp_team, player.team, 4.5))
+			hud.flash_toast("🌸 THỜI GIAN NGƯNG ĐỌNG (-40%)!", 1.55, prim)
+			player.set_haste(4.5)
+			if _is_online_host:
+				OnlineManager.broadcast_event_status(player.player_id, &"haste", 4.5)
+			if not from_network_client:
+				for opp: PlayerUnit in _typed_team(opp_team):
+					opp.set_time_slow(3.6)
+					SwingVFX.spawn_mirage_ring(self, opp.global_position + Vector3(0.0, 0.5, 0.0), prim, acc)
+					if _is_online_host:
+						OnlineManager.broadcast_event_status(opp.player_id, &"time_slow", 3.6)
+		elif skill_id == &"phantom_mirage":
+			# PHANTOM HANA: Spawn 2 Shadow Clones + 2 Holographic Decoy Shuttles flying to opposite corners (3 shuttles in air!)
+			var rw := mode.get_rally_half_width()
+			SkillDomainVFX.spawn_shadow_clone(self, player.global_position + Vector3(-1.15, 0.0, 0.15), prim, 1.55)
+			SkillDomainVFX.spawn_shadow_clone(self, player.global_position + Vector3(1.15, 0.0, 0.15), acc, 1.55)
+			SkillDomainVFX.spawn_decoy_shuttle(self, contact_pos, Vector3(-rw * 0.78, 0.15, opp_half_z * 1.45), 0.58)
+			SkillDomainVFX.spawn_decoy_shuttle(self, contact_pos, Vector3(rw * 0.78, 0.15, opp_half_z * 1.35), 0.64)
+			hud.flash_toast("👥 PHÂN THÂN 3 QUẢ CẦU!", 1.45, acc)
+		elif skill_id == &"aero_cyclone":
+			# STRIKER KAI: Summon a REAL 3D Spinning Wind Tornado pushing enemies sideways for 6.0s!
+			var t_pos := Vector3(clampf(-player.global_position.x * 0.5, -1.5, 1.5), 0.02, opp_half_z)
+			_active_hazards.append(SkillDomainVFX.spawn_tornado_vortex(self, t_pos, player.team, 6.0))
+			hud.flash_toast("🌀 TRIỆU HỒI LỐC XOÁY 3D!", 1.45, acc)
+		elif skill_id == &"venom_cobra":
+			# VIPER JIN: Steal 25% Opponent Ultimate Energy + Siphon Orb + Spawn 6.5s Toxic Acid Pool!
+			var opp_roster := _typed_team(opp_team)
+			var opp_pos := (opp_roster[0].global_position) if not opp_roster.is_empty() else Vector3(0.0, 0.0, opp_half_z)
+			SkillDomainVFX.spawn_energy_siphon(self, opp_pos, player.global_position)
+			var pool_pos := Vector3(clampf(opp_pos.x, -2.0, 2.0), 0.03, clampf(opp_pos.z, -5.2 if opp_half_z < 0.0 else 1.8, -1.8 if opp_half_z < 0.0 else 5.2))
+			_active_hazards.append(SkillDomainVFX.spawn_toxic_pool(self, pool_pos, player.team, 6.5))
+			if not from_network_client:
+				var stolen := minf(25.0, _skill_charge[opp_team])
+				_skill_charge[opp_team] = maxf(0.0, _skill_charge[opp_team] - stolen)
+				_add_skill_charge(player.team, maxf(18.0, stolen))
+			hud.flash_toast("🐍 HÚT 25% NỘI NĂNG + VŨNG ĐỘC!", 1.55, prim)
+		elif skill_id == &"solar_meteor":
+			# SUNNY YUNA: Molten Lava Crater burning the enemy floor for 5.5s!
+			var pred_l := ShuttleSolver.predict_landing(contact_pos, new_vel, mode, physics_tuning, drag_sc)
+			var lp: Vector3 = pred_l["pos"]
+			var rw_l := mode.get_rally_half_width() - 0.5
+			lp.x = clampf(lp.x, -rw_l, rw_l)
+			lp.z = clampf(lp.z, -5.8 if opp_half_z < 0.0 else 1.5, -1.5 if opp_half_z < 0.0 else 5.8)
+			_active_hazards.append(SkillDomainVFX.spawn_lava_crater(self, lp, player.team, 5.5))
+			hud.flash_toast("🔥 HỐ NHAM THẠCH RỰC LỬA!", 1.45, acc)
+	else:
+		var arc_origin := player.global_position + Vector3(0.0, 1.18 if is_jump_smash else 1.04, 0.0)
+		SwingVFX.spawn_racket_arc(self, arc_origin, 0.0 if player.team == 0 else PI, fx_col, is_heavy, player.is_swing_backhand())
+		SwingVFX.spawn_contact(self, contact_pos, new_vel, fx_col, is_heavy, is_jump_smash)
+		AudioManager.play_racket_hit(shot_kind, is_jump_smash, is_perfect and is_local_actor)
+
+		if is_heavy:
+			_hitstop_timer = 0.052 if is_jump_smash else 0.032
+			camera_rig.add_shake(0.36 if is_jump_smash else 0.20, 0.78 if is_jump_smash else 0.30)
+			court.trigger_smash_hype()
+			court.trigger_arena_hype(Color(1.0, 0.45, 0.12), Color(1.0, 0.88, 0.24), 0.60)
+			if is_jump_smash:
+				hud.flash_impact(Color(1.0, 0.88, 0.42), 0.22, 0.15)
+				hud.pulse_speedlines(0.50, Color(1.0, 0.72, 0.18), 0.26)
+		elif is_perfect and is_local_actor:
+			_hitstop_timer = 0.020
+			camera_rig.add_shake(0.08, 0.16)
+
+		if is_local_actor and shot_tag != "":
+			_perfect_hits += 1
+			var tag_col := Color(1.0, 0.84, 0.20) if is_heavy else Color(0.32, 0.96, 1.0)
+			hud.flash_timing_tag(shot_tag, tag_col)
+
+	shuttle.global_position = contact_pos
 	if practice_mode:
-		shuttle.launch(new_vel, shot_kind, drag_sc)
+		shuttle.launch(new_vel, shot_kind, drag_sc, skill_id, curve_ax, phantom_brake_t, phantom_brake_d, zigzag_flip_t, gravity_boost_t, gravity_boost_m)
 	elif rules.phase == MatchRules.Phase.SERVE:
 		rules.on_serve_launched(player.team)
-		shuttle.launch(new_vel, shot_kind, drag_sc)
+		court.set_serve_box_highlight(rules.serving_team == _local_team, rules.get_valid_serve_box() if rules.serving_team == _local_team else {}, {})
+		shuttle.launch(new_vel, shot_kind, drag_sc, skill_id, curve_ax, phantom_brake_t, phantom_brake_d, zigzag_flip_t, gravity_boost_t, gravity_boost_m)
 	else:
 		rules.on_shuttle_hit(player.team)
 		court.set_serve_box_highlight(false)
-		shuttle.launch(new_vel, shot_kind, drag_sc)
+		shuttle.launch(new_vel, shot_kind, drag_sc, skill_id, curve_ax, phantom_brake_t, phantom_brake_d, zigzag_flip_t, gravity_boost_t, gravity_boost_m)
 
-	GameBus.shuttle_hit.emit(shot_kind, contact_pos, player.is_human)
-	AudioManager.play_racket_hit(shot_kind, is_jump_smash)
+	GameBus.shuttle_hit.emit(shot_kind, contact_pos, is_local_actor)
 	_rally_hits += 1
+	_max_rally_hits = maxi(_max_rally_hits, _rally_hits)
+	hud.update_rally_streak(_rally_hits)
+	if _rally_hits >= 10:
+		ProfileStore.unlock_achievement("rally_king")
 
-	if is_heavy:
-		_hitstop_timer = 0.042 if is_jump_smash else 0.028
-		camera_rig.add_shake(0.32 if is_jump_smash else 0.18, 0.72 if is_jump_smash else 0.28)
-		court.trigger_smash_hype()
-		if is_jump_smash:
-			hud.flash_impact(Color(1.0, 0.88, 0.42), 0.18, 0.14)
-	if player.is_human:
+	# Broadcast Smash Radar Speedometer (KM/H) + Live 3D Jumbo-Tron Callout!
+	var kmh := _compute_radar_kmh(new_vel, shot_kind, is_jump_smash, is_skill, _cin_is_clash)
+	_last_shot_kmh = kmh
+	_last_point_was_skill = is_skill
+	if is_heavy or kmh >= 240:
+		var rad_col := (HeroSkillDB.get_skill_by_id(skill_id)["accent_color"] as Color) if is_skill else Color(1.0, 0.78, 0.20)
+		hud.show_radar_speed(kmh, is_skill, rad_col)
+		if kmh >= 320 or is_skill:
+			_sync_jumbotron("⚡ %d KM/H!" % kmh, rad_col)
+		if is_local_actor:
+			_peak_speed_kmh = maxi(_peak_speed_kmh, kmh)
+			ProfileStore.record_peak_speed(kmh)
+		if not _is_dedicated_host and not is_skill:
+			if kmh >= 400:
+				_say_blv(&"smash_400", 2, "[%d KM/H]" % kmh)
+			elif shot_tag == "NET KILL!":
+				_say_blv(&"net_kill", 1)
+			elif is_jump_smash and randf() < 0.65:
+				_say_blv(&"smash", 1, "[%d KM/H]" % kmh)
+	elif _rally_hits == 8 or _rally_hits == 13 or (_rally_hits >= 18 and _rally_hits % 6 == 0):
+		_say_blv(&"rally", 2 if _rally_hits >= 12 else 1, "[%d CHẠM]" % _rally_hits)
+	elif _rally_hits >= 6 and _rally_hits % 2 == 0:
+		_sync_jumbotron("%d CHẠM LIÊN TIẾP 🔥" % _rally_hits, UIPalette.ACCENT_AMBER)
+	elif not _is_dedicated_host and not is_skill and is_perfect:
+		if shot_kind == &"drop" and randf() < 0.60:
+			_say_blv(&"drop", 0)
+	_cin_is_clash = false
+
+	# Capture contact flash marker so Instant Replay reproduces exact racket impact burst!
+	if not online_match and not practice_mode:
+		_pending_replay_hit_fx = {
+			"pos": contact_pos,
+			"vel": new_vel,
+			"col": (HeroSkillDB.get_skill_by_id(skill_id)["primary_color"] as Color) if is_skill else fx_col,
+			"heavy": is_heavy,
+			"js": is_jump_smash,
+		}
+
+	if not is_skill:
+		# Competitive Esports Ultimate Economy (~2-3 tense rallies / 10-14 quality shots per Ultimate!)
+		var gain := 35.0 if practice_mode else (11.5 if is_jump_smash else (8.5 if shot_kind == &"smash" else (7.0 if shot_kind == &"drop" else 5.5)))
+		if is_perfect and not practice_mode:
+			gain += 3.5
+		if was_returning_enemy_skill:
+			gain += 18.0
+			if is_local_actor:
+				_clutch_counters += 1
+				AudioManager.play_clutch_counter()
+				hud.flash_toast("PHẢN ĐÒN ĐỈNH CAO!", 1.15, Color(0.24, 0.96, 1.0))
+				hud.flash_impact(Color(0.24, 0.96, 1.0), 0.28, 0.18)
+				ProfileStore.unlock_achievement("clutch_hero")
+				_say_blv(&"clutch", 2)
+		if not from_network_client:
+			_add_skill_charge(player.team, gain)
+
+	if is_local_actor:
+		if is_heavy:
+			_smashes_count += 1
 		ProfileStore.record_shot(shot_kind)
 		if is_heavy and UserSettings.haptics_enabled:
-			Input.vibrate_handheld(34 if is_jump_smash else 18)
+			Input.vibrate_handheld(45 if is_skill else (32 if is_jump_smash else 18))
 
 
-func _on_shuttle_grounded(ground_pos: Vector3) -> void:
-	# Ground visual only — ZERO extra sound when shuttle touches the floor!
+func _on_shuttle_grounded(ground_pos: Vector3, hit_net: bool) -> void:
 	court.set_serve_box_highlight(false)
-	if shuttle.last_shot_kind == &"smash":
+	var was_skill := shuttle.active_skill_id != &""
+	var prev_skill_id := shuttle.active_skill_id
+	if _cin_stage != CinStage.NONE:
+		_abort_cinematic()
+		Engine.time_scale = 1.0
+
+	if was_skill:
+		var sk := HeroSkillDB.get_skill_by_id(prev_skill_id)
+		SwingVFX.spawn_floor_slam(self, ground_pos, sk["primary_color"] as Color)
+		camera_rig.add_shake(0.36, 0.42)
+	elif shuttle.last_shot_kind == &"smash":
 		SwingVFX.spawn_floor_slam(self, ground_pos, Color(1.0, 0.48, 0.12))
 	else:
 		ImpactVFX.spawn(self, ground_pos + Vector3(0.0, 0.08, 0.0), Color(1.0, 0.92, 0.72), false)
+
 	if practice_mode:
+		_rally_hits = 0
+		hud.update_rally_streak(0)
 		_practice_feed_timer = 0.85
 		return
 
@@ -431,34 +1626,623 @@ func _on_shuttle_grounded(ground_pos: Vector3) -> void:
 		_setup_serve_positions()
 		return
 
-	rules.on_shuttle_grounded(ground_pos)
-	hud.update_scoreboard(rules)
+	rules.on_shuttle_grounded(ground_pos, hit_net)
+	_handle_post_point_rules()
+
+
+func _handle_post_point_rules() -> void:
+	if _is_online_host:
+		OnlineManager.broadcast_event_point_scored({
+			"winner": rules.last_point_winner,
+			"reason": rules.last_point_reason,
+			"scores": [rules.scores[0], rules.scores[1]],
+			"sets": [rules.sets[0], rules.sets[1]],
+			"cur_set": rules.current_set,
+			"phase": int(rules.phase),
+			"srv_team": rules.serving_team,
+			"srv_role": rules.serving_role,
+		})
+	_apply_post_point_visuals_and_rewards()
+
+
+func _apply_post_point_visuals_and_rewards() -> void:
+	_set_focus_mode(false)
+	hud.update_scoreboard(rules, _local_team)
+	hud.update_rally_streak(0)
+	_refresh_drama_and_jumbotron(rules.last_point_reason, UIPalette.ACCENT_MINT if rules.last_point_winner == _local_team else UIPalette.ACCENT_CORAL)
 	GameBus.point_scored.emit(rules.last_point_winner, rules.last_point_reason)
 
-	var col := UIPalette.ACCENT_MINT if rules.last_point_winner == 0 else UIPalette.ACCENT_CORAL
+	for p: PlayerUnit in _players:
+		p.set_point_emote(p.team == rules.last_point_winner)
+
+	if not _is_online_client:
+		# Subtle competitive comeback curve: +4% for point winner, +6% for point loser
+		var w_team := rules.last_point_winner
+		_add_skill_charge(w_team, 4.0)
+		_add_skill_charge(1 - w_team, 6.0)
+
+	var local_won_pt := rules.last_point_winner == _local_team
+	var col := UIPalette.ACCENT_MINT if local_won_pt else UIPalette.ACCENT_CORAL
+	court.trigger_arena_hype(col, Color.WHITE, 0.80)
+
+	# Live BWF Official Umpire 3D Hand Signal + Voice Callout + Vietnamese Commentator Reaction!
+	if not _is_dedicated_host:
+		_announce_post_point_broadcast()
+	_prev_serving_team = rules.serving_team
+
 	if rules.phase == MatchRules.Phase.MATCH_OVER:
-		if rules.last_point_winner == 0:
-			court.trigger_point_cheer(0, true)
+		var win_roster: Array = _team_players[rules.last_point_winner]
+		if not win_roster.is_empty():
+			camera_rig.start_victory_orbit(win_roster[0] as PlayerUnit, rules.last_point_winner)
+		var human_won := rules.last_point_winner == _local_team
+		if human_won:
+			court.trigger_point_cheer(_local_team, true)
 			AudioManager.play_victory_cheer(true)
-		if not _match_recorded:
+
+		var my_score := rules.scores[_local_team]
+		var opp_score := rules.scores[1 - _local_team]
+		var my_sets := rules.sets[_local_team]
+		var opp_sets := rules.sets[1 - _local_team]
+
+		var tour_res := {}
+		if not _match_recorded and not _is_dedicated_host:
 			_match_recorded = true
-			ProfileStore.record_match_result(String(mode.mode_id), str(court_cfg.get("id", "indoor_maple")), rules.scores[0], rules.scores[1], rules.last_point_winner == 0)
-		hud.flash_toast("CHIẾN THẮNG!" if rules.last_point_winner == 0 else "THUA CUỘC", 2.8, col)
+			ProfileStore.record_match_result(String(mode.mode_id), str(court_cfg.get("id", "indoor_maple")), my_score, opp_score, human_won)
+			if not tournament_config.is_empty():
+				tour_res = TournamentManager.report_player_match_result(human_won, my_score, opp_score)
+
+		var coins_gain := (75 if human_won else 25) + int(tour_res.get("coins_bonus", 0))
+		var xp_gain := (95 if human_won else 35) + int(tour_res.get("xp_bonus", 0))
+		hud.show_match_result({
+			"won": human_won,
+			"sets_home": my_sets,
+			"sets_away": opp_sets,
+			"score_home": my_score,
+			"score_away": opp_score,
+			"smashes": _smashes_count,
+			"perfects": _perfect_hits,
+			"max_rally": _max_rally_hits,
+			"skills": _skills_used,
+			"peak_speed": _peak_speed_kmh,
+			"coins_gain": coins_gain,
+			"xp_gain": xp_gain,
+			"is_tournament": not tournament_config.is_empty(),
+			"is_champion": bool(tour_res.get("champion", false)),
+			"is_online": online_match,
+		})
 	elif rules.phase == MatchRules.Phase.SET_OVER:
-		if rules.last_point_winner == 0:
-			court.trigger_point_cheer(0, false)
+		var win_roster: Array = _team_players[rules.last_point_winner]
+		if not win_roster.is_empty():
+			camera_rig.start_victory_orbit(win_roster[0] as PlayerUnit, rules.last_point_winner)
+		if local_won_pt:
+			court.trigger_point_cheer(_local_team, false)
 			AudioManager.play_victory_cheer(false)
-		var set_msg := ("THẮNG SET %d!" if rules.last_point_winner == 0 else "THUA SET %d") % rules.current_set
+		var set_msg := ("THẮNG SET %d!" if local_won_pt else "THUA SET %d") % rules.current_set
 		hud.flash_toast(set_msg, 1.8, col)
 	else:
 		hud.flash_toast(rules.last_point_reason, 0.95, col)
+		_points_since_replay += 1
+		# Rare, Earned Broadcast Replay ONLY on true epic kills (Ultimate Kill or Monster >=428 KM/H) with >=3-point cooldown!
+		if not online_match and not practice_mode and _points_since_replay >= 3 and _replay_buf.size() >= 36 and (_last_point_was_skill or _last_shot_kmh >= 428):
+			_points_since_replay = 0
+			_pending_replay_timer = 0.72
+			_pending_replay_team = rules.last_point_winner
+			_pending_replay_kmh = _last_shot_kmh
+	_last_point_was_skill = false
+	_last_shot_kmh = 0
+
+
+func _compute_radar_kmh(vel: Vector3, shot_kind: StringName, is_jump: bool, is_skill: bool, is_clash: bool) -> int:
+	var spd := vel.length()
+	var base := int(round(spd * 12.6))
+	if is_skill:
+		base = clampi(int(round(spd * 15.8)) + (36 if is_clash else 0), 408, 495)
+	elif is_jump and shot_kind == &"smash":
+		base = clampi(int(round(spd * 14.2)), 332, 428)
+	elif shot_kind == &"smash":
+		base = clampi(int(round(spd * 13.0)), 245, 342)
+	else:
+		base = clampi(base, 115, 255)
+	return base
+
+
+func _set_focus_mode(active: bool) -> void:
+	if _focus_active == active:
+		return
+	_focus_active = active
+	if _human_player != null:
+		_human_player.set_focus_boost(active)
+	if hud != null:
+		hud.set_zone_focus_visual(active)
+	if not active and _cin_stage == CinStage.NONE and _slowmo_real_timer <= 0.0:
+		Engine.time_scale = 1.0
+
+
+func _refresh_drama_and_jumbotron(banner_text: String = "", accent_col: Color = Color(0.24, 0.94, 1.0)) -> void:
+	if rules == null:
+		return
+	var drama := rules.get_drama_state()
+	var d_kind: StringName = drama["kind"]
+	var d_lbl: String = str(drama["label"])
+	if d_kind != &"none" and d_lbl != "":
+		var d_col := UIPalette.ACCENT_AMBER if d_kind == &"match_point" else (UIPalette.ACCENT_CORAL if d_kind == &"set_point" else UIPalette.ACCENT_CYAN)
+		hud.set_drama_badge(d_lbl, d_col)
+		if banner_text == "":
+			banner_text = d_lbl
+			accent_col = d_col
+		if d_kind == &"match_point":
+			court.trigger_arena_hype(UIPalette.ACCENT_AMBER, Color.WHITE, 1.4)
+	else:
+		hud.set_drama_badge("")
+	_sync_jumbotron(banner_text, accent_col)
+
+
+func _sync_jumbotron(banner_text: String = "", accent_col: Color = Color(0.24, 0.94, 1.0)) -> void:
+	if court == null or rules == null:
+		return
+	var my_idx := clampi(_local_team, 0, 1)
+	var opp_idx := 1 - my_idx
+	var c_name := str(court_cfg.get("display_name", "BADMINTON PRO ARENA")).to_upper()
+	var sub := "SET %d (%d-%d)  •  %s" % [rules.current_set, rules.sets[my_idx], rules.sets[opp_idx], c_name]
+	court.update_jumbotron(rules.scores[my_idx], rules.scores[opp_idx], sub, banner_text, accent_col)
+
+
+func _trigger_vs_intro() -> void:
+	if _is_dedicated_host or _team_players[0].is_empty() or _team_players[1].is_empty():
+		return
+	var my_roster: Array = _team_players[_local_team]
+	var opp_roster: Array = _team_players[1 - _local_team]
+	if my_roster.is_empty() or opp_roster.is_empty():
+		return
+	var left_p := my_roster[0] as PlayerUnit
+	var right_p := opp_roster[0] as PlayerUnit
+	var left_name := str(ProfileStore.data.get("display_name", "BẠN"))
+	var right_name := str(right_p.get_hero_skill_cfg().get("hero_name", "ĐỐI THỦ"))
+	if online_match:
+		var lp := OnlineManager.find_peer_for_slot(_local_team, 0)
+		var rp := OnlineManager.find_peer_for_slot(1 - _local_team, 0)
+		if not lp.is_empty():
+			left_name = str(lp.get("name", left_name))
+		if not rp.is_empty():
+			right_name = str(rp.get("name", right_name))
+	elif not tournament_config.is_empty():
+		right_name = str(tournament_config.get("opponent_name", right_name))
+	var c_name := str(court_cfg.get("display_name", "ARENA"))
+	var sub_tag := "ONLINE PvP 60Hz" if online_match else (str(tournament_config.get("round_name", "CÚP GRAND SLAM")) if not tournament_config.is_empty() else ("ĐẤU ĐÔI 2v2" if mode.is_doubles() else "ĐẤU ĐƠN 1v1"))
+	hud.show_vs_intro(left_p.get_hero_skill_cfg(), right_p.get_hero_skill_cfg(), left_name, right_name, "%s  •  %s" % [c_name, sub_tag], 1.65)
+	camera_rig.start_vs_intro(1.50)
+
+
+func _record_replay_frame() -> void:
+	var pl_snap: Array = []
+	for p: PlayerUnit in _players:
+		pl_snap.append(p.capture_replay_state())
+	var frame_data := {
+		"s_pos": shuttle.global_position,
+		"s_vel": shuttle.velocity,
+		"s_act": shuttle.active_in_flight,
+		"s_kind": shuttle.last_shot_kind,
+		"s_sk": shuttle.active_skill_id,
+		"pl": pl_snap,
+	}
+	if not _pending_replay_hit_fx.is_empty():
+		frame_data["hit_fx"] = _pending_replay_hit_fx
+		_pending_replay_hit_fx = {}
+	_replay_buf.append(frame_data)
+	while _replay_buf.size() > REPLAY_MAX_FRAMES:
+		_replay_buf.pop_front()
+
+
+func _start_instant_replay(focus_team: int, kmh: int) -> void:
+	_pending_replay_timer = 0.0
+	if _replay_buf.size() < 24:
+		return
+	# Trim to the crisp final ~1.55 seconds (92 frames) leading right into the winning strike!
+	var keep := mini(_replay_buf.size(), 92)
+	if _replay_buf.size() > keep:
+		_replay_buf = _replay_buf.slice(_replay_buf.size() - keep, _replay_buf.size())
+	_replay_playing = true
+	_replay_cursor = 0.0
+	_replay_last_idx = -1
+	_replay_speed_kmh = kmh
+	shuttle.begin_replay_playback()
+	hud.flash_impact(Color(0.95, 0.98, 1.0), 0.28, 0.14)
+	hud.set_replay_overlay(true, kmh)
+	camera_rig.start_instant_replay(focus_team)
+	# Keep replays fresh & cinematic: only 45% trigger a short rotating co-caster remark (NEVER repeating!)
+	if randf() < 0.45:
+		_say_blv(&"replay", 1)
+
+
+func _call_umpire(voice_key: StringName, badge_text: String, hand_signal: StringName, team: int = 0, accent_col: Color = Color(1.0, 0.86, 0.28)) -> void:
+	if court != null:
+		court.trigger_umpire_signal(hand_signal, team, 1.85)
+	if hud != null:
+		hud.show_umpire_call(badge_text, accent_col)
+	if voice_key != &"":
+		AudioManager.play_umpire_voice(voice_key)
+
+
+func _say_blv(pool_id: StringName, priority: int = 1, custom_prefix: String = "") -> void:
+	if practice_mode or _is_dedicated_host:
+		return
+	AudioManager.play_commentator_pool(pool_id, priority, 2800, custom_prefix)
+
+
+func _on_commentator_line_started(speaker: String, is_female: bool, subtitle: String, hype: bool, duration: float) -> void:
+	if hud != null:
+		hud.show_commentary(subtitle, hype, duration, speaker, is_female)
+
+
+func _announce_post_point_broadcast() -> void:
+	var w := rules.last_point_winner
+	var r := rules.last_point_reason
+	var srv_changed := rules.serving_team != _prev_serving_team
+	var my_s := rules.scores[_local_team]
+	var op_s := rules.scores[1 - _local_team]
+
+	if rules.phase == MatchRules.Phase.MATCH_OVER:
+		_call_umpire(&"ump_game_match", "GAME, SET & MATCH!", &"match_over", w, UIPalette.ACCENT_AMBER)
+		_say_blv(&"match_win", 3)
+		return
+	if rules.phase == MatchRules.Phase.SET_OVER:
+		_call_umpire(&"ump_game_set", "GAME — SET %d!" % rules.current_set, &"point", w, UIPalette.ACCENT_AMBER)
+		_say_blv(&"set_win", 3)
+		return
+
+	# Classify official BWF Umpire hand signal & callout!
+	if r == "OUT" or r == "OUT (ĐÔI)":
+		_call_umpire(&"ump_out", "OUT!  (%d - %d)" % [my_s, op_s], &"out", w, UIPalette.ACCENT_CORAL)
+		if randf() < 0.72:
+			_say_blv(&"out", 1)
+	elif r == "NGẮN!":
+		_call_umpire(&"ump_fault_short", "FAULT! SHORT SERVE!", &"fault", w, UIPalette.ACCENT_CORAL)
+	elif r == "SAI Ô GIAO":
+		_call_umpire(&"ump_fault_box", "FAULT! WRONG COURT!", &"fault", w, UIPalette.ACCENT_CORAL)
+	elif r == "DƯỚI LƯỚI":
+		_call_umpire(&"ump_fault_under", "FAULT! UNDER NET!", &"fault", w, UIPalette.ACCENT_CORAL)
+	elif r == "LƯỚI":
+		_call_umpire(&"ump_fault_net", "FAULT! NET!", &"fault", w, UIPalette.ACCENT_CORAL)
+		if randf() < 0.72:
+			_say_blv(&"miss", 1)
+	elif r == "ACE +1":
+		_call_umpire(&"", "ACE!  (%d - %d)" % [my_s, op_s], &"point", w, UIPalette.ACCENT_MINT)
+		_say_blv(&"ace", 2)
+	else:
+		var drama := rules.get_drama_state()
+		var dk: StringName = drama["kind"]
+		var dkey := "%s_%d_%d" % [String(dk), rules.scores[0], rules.scores[1]]
+		if dk == &"match_point" and dkey != _last_drama_announced:
+			_last_drama_announced = dkey
+			_call_umpire(&"ump_match_point", "MATCH POINT!  (%d - %d)" % [my_s, op_s], &"point", w, UIPalette.ACCENT_AMBER)
+			_say_blv(&"match_point", 3)
+		elif dk == &"set_point" and dkey != _last_drama_announced:
+			_last_drama_announced = dkey
+			_call_umpire(&"ump_set_point", "GAME POINT!  (%d - %d)" % [my_s, op_s], &"point", w, UIPalette.ACCENT_AMBER)
+			_say_blv(&"set_point", 2)
+		elif dk == &"deuce" and dkey != _last_drama_announced:
+			_last_drama_announced = dkey
+			_call_umpire(&"ump_deuce", "DEUCE!  (%d - %d)" % [my_s, op_s], &"point", w, UIPalette.ACCENT_CYAN)
+			_say_blv(&"deuce", 2)
+		elif srv_changed:
+			_call_umpire(&"ump_service_over", "SERVICE OVER!  (%d - %d)" % [my_s, op_s], &"point", w, UIPalette.ACCENT_CYAN)
+		else:
+			_call_umpire(&"", "POINT!  (%d - %d)" % [my_s, op_s], &"point", w, UIPalette.ACCENT_MINT if w == _local_team else UIPalette.ACCENT_CORAL)
+
+
+func _step_instant_replay(real_dt: float) -> void:
+	# Play 60Hz ring buffer at crisp 0.48x broadcast slow-motion with exact swings, vector trail & contact flash!
+	_replay_cursor += real_dt * 60.0 * 0.48
+	var idx := int(_replay_cursor)
+	if idx >= _replay_buf.size():
+		_stop_instant_replay()
+		return
+	var f := _replay_buf[idx]
+	shuttle.set_replay_pose(f["s_pos"] as Vector3, f["s_vel"] as Vector3, f.get("s_kind", &"clear") as StringName, f.get("s_sk", &"") as StringName)
+	# Replay exact impact burst once when crossing the recorded strike frame!
+	if idx != _replay_last_idx and f.has("hit_fx"):
+		var fx := f["hit_fx"] as Dictionary
+		SwingVFX.spawn_contact(self, fx["pos"] as Vector3, fx["vel"] as Vector3, fx["col"] as Color, bool(fx["heavy"]), bool(fx["js"]))
+	_replay_last_idx = idx
+	var pl_list: Array = f["pl"]
+	for item in pl_list:
+		var st := item as Dictionary
+		var pid := int(st["id"])
+		var p: PlayerUnit = _players_by_id.get(pid, null)
+		if p != null:
+			p.apply_replay_state(st, real_dt * 0.48, shuttle)
+
+
+func _stop_instant_replay() -> void:
+	_pending_replay_timer = 0.0
+	if not _replay_playing:
+		return
+	_replay_playing = false
+	_replay_last_idx = -1
+	_replay_buf.clear()
+	hud.set_replay_overlay(false)
+	camera_rig.end_cinematic()
+	if rules != null and (rules.phase == MatchRules.Phase.POINT_SCORED or rules.phase == MatchRules.Phase.SET_OVER):
+		# Immediately proceed to next serve right after replay ends (zero dead awkward wait!)
+		rules.phase_timer = 0.05
+
+
+# ------------------------------------------------------------------------------
+# ONLINE CLIENT NETWORK EVENT RECEIVERS
+# ------------------------------------------------------------------------------
+
+func _on_net_world_snapshot(snap: Dictionary) -> void:
+	if not _is_online_client:
+		return
+	shuttle.apply_remote_snapshot(
+		snap["s_pos"] as Vector3,
+		snap["s_vel"] as Vector3,
+		bool(snap["s_act"]),
+		bool(snap["s_toss"]),
+		float(snap["s_age"])
+	)
+	var pl_list: Array = snap.get("pl", [])
+	for item in pl_list:
+		var arr := item as Array
+		if arr.size() >= 5:
+			var pid := int(arr[0])
+			_remote_player_targets[pid] = {
+				"pos": arr[1] as Vector3,
+				"vel_xz": arr[2] as Vector2,
+				"grounded": bool(arr[3]),
+				"dash_cd": float(arr[4]),
+			}
+	var chg: Array = snap.get("chg", [0.0, 0.0])
+	if chg.size() >= 2:
+		var prev_my := _skill_charge[_local_team]
+		_skill_charge[0] = float(chg[0])
+		_skill_charge[1] = float(chg[1])
+		_sync_skill_gauges()
+		if prev_my < 100.0 and _skill_charge[_local_team] >= 100.0 and _human_player != null:
+			var sk := _human_player.get_hero_skill_cfg()
+			AudioManager.play_skill_ready()
+			hud.flash_toast("%s SẴN SÀNG! [Q]" % str(sk["badge"]), 1.35, sk["accent_color"] as Color)
+	if snap.has("rally"):
+		var rh := int(snap["rally"])
+		if rh != _rally_hits:
+			_rally_hits = rh
+			hud.update_rally_streak(_rally_hits)
+	# Self-healing MatchRules sync: guarantees Client NEVER gets stuck in stale SERVE/RALLY state even on slow load!
+	if snap.has("ph") and rules != null:
+		var host_ph := int(snap["ph"]) as MatchRules.Phase
+		var host_st := int(snap.get("st", rules.serving_team))
+		var host_sr := int(snap.get("sr", rules.serving_role))
+		var phase_changed := (host_ph != rules.phase) or (host_st != rules.serving_team) or (host_sr != rules.serving_role)
+		rules.serving_team = host_st
+		rules.serving_role = host_sr
+		rules.is_serve_flight = bool(snap.get("sf", rules.is_serve_flight))
+		rules.last_hitter_team = int(snap.get("lh", rules.last_hitter_team))
+		var sc: Array = snap.get("sc", [])
+		var st_arr: Array = snap.get("sets", [])
+		var score_changed := false
+		if sc.size() >= 2 and (rules.scores[0] != int(sc[0]) or rules.scores[1] != int(sc[1])):
+			rules.scores[0] = int(sc[0])
+			rules.scores[1] = int(sc[1])
+			score_changed = true
+		if st_arr.size() >= 2 and (rules.sets[0] != int(st_arr[0]) or rules.sets[1] != int(st_arr[1])):
+			rules.sets[0] = int(st_arr[0])
+			rules.sets[1] = int(st_arr[1])
+			score_changed = true
+		rules.current_set = int(snap.get("cs", rules.current_set))
+		if phase_changed:
+			rules.phase = host_ph
+			if host_ph == MatchRules.Phase.SERVE:
+				var target_box := rules.get_valid_serve_box() if rules.serving_team == _local_team else {}
+				var stand_box := rules.get_player_serve_box(_human_player.team, _human_player.role_index, 0.0) if _human_player != null else {}
+				court.set_serve_box_highlight(true, target_box, stand_box)
+			elif host_ph == MatchRules.Phase.RALLY and not rules.is_serve_flight:
+				court.set_serve_box_highlight(false)
+		if score_changed or phase_changed:
+			hud.update_scoreboard(rules, _local_team)
+
+
+func _on_net_event_struck(data: Dictionary) -> void:
+	if not _is_online_client:
+		return
+	var pid := int(data.get("pid", 0))
+	var p: PlayerUnit = _players_by_id.get(pid, null)
+	if p == null:
+		return
+	var kind := StringName(str(data.get("kind", "clear")))
+	var sk := StringName(str(data.get("sk", "")))
+	var is_js := bool(data.get("js", false))
+	var is_bh := bool(data.get("bh", false))
+	if bool(data.get("is_srv", false)):
+		rules.phase = MatchRules.Phase.SERVE
+	if sk != &"" and (_cin_stage == CinStage.CUTIN or _cin_stage == CinStage.WINDUP):
+		# Keep Client camera synchronized cleanly on Host's exact impact beat (never rewind into WINDUP!)
+		_cin_stage = CinStage.IMPACT
+		_cin_duration = 0.22
+		_cin_timer = 0.22
+		Engine.time_scale = 0.24
+	p.trigger_remote_swing_visual(kind, is_js, is_bh, sk)
+	_apply_struck_fx_and_rules(
+		p,
+		data["cpos"] as Vector3,
+		data["vel"] as Vector3,
+		kind,
+		float(data.get("drag", 1.0)),
+		is_js,
+		sk,
+		float(data.get("cax", 0.0)),
+		float(data.get("pbt", -1.0)),
+		float(data.get("pbd", 1.0)),
+		bool(data.get("perf", false)),
+		str(data.get("tag", "")),
+		float(data.get("zft", -1.0)),
+		float(data.get("gbt", -1.0)),
+		float(data.get("gbm", 1.0)),
+		bool(data.get("ctr", false)),
+		true
+	)
+
+
+func _on_net_event_skill_triggered(player_id: int, skill_id: StringName, aim_world: Vector2, has_aim: bool) -> void:
+	if not _is_online_client:
+		return
+	var p: PlayerUnit = _players_by_id.get(player_id, null)
+	if p == null:
+		return
+	var sk := HeroSkillDB.get_skill_by_id(skill_id)
+	_start_skill_cinematic(p, sk, aim_world, has_aim)
+
+
+func _on_net_event_player_fx(player_id: int, fx_kind: StringName, pos: Vector3, dir: Vector3, extra: bool) -> void:
+	if not _is_online_client:
+		return
+	var p: PlayerUnit = _players_by_id.get(player_id, null)
+	match fx_kind:
+		&"jump_smash":
+			SwingVFX.spawn_jump_takeoff(self, pos, Color(1.0, 0.68, 0.16))
+			SwingVFX.spawn_dust_puff(self, pos)
+			AudioManager.play_jump(true)
+		&"jump":
+			SwingVFX.spawn_jump_takeoff(self, pos, Color(1.0, 0.68, 0.16) if extra else Color(0.86, 0.94, 1.0))
+			SwingVFX.spawn_dust_puff(self, pos)
+			AudioManager.play_jump(extra)
+		&"dash":
+			SwingVFX.spawn_dust_puff(self, pos, dir)
+			SwingVFX.spawn_jump_takeoff(self, pos, Color(0.28, 0.92, 1.0))
+			AudioManager.play_dash()
+		&"whiff":
+			if p != null:
+				SwingVFX.spawn_racket_arc(self, pos + Vector3(0.0, 1.05, 0.0), 0.0 if p.team == 0 else PI, Color(0.82, 0.90, 0.98), false, extra)
+			AudioManager.play(&"jump_whoosh", -6.5, 1.25)
+
+
+func _on_net_event_net_clipped(pos: Vector3, intensity: float, kind: StringName) -> void:
+	if not _is_online_client:
+		return
+	_apply_net_clipped_visual(pos, intensity, kind)
+
+
+func _on_net_event_point_scored(data: Dictionary) -> void:
+	if not _is_online_client:
+		return
+	if _cin_stage != CinStage.NONE:
+		_abort_cinematic()
+		Engine.time_scale = 1.0
+	rules.last_point_winner = int(data.get("winner", 0))
+	rules.last_point_reason = str(data.get("reason", "GHI ĐIỂM"))
+	var sc: Array = data.get("scores", [0, 0])
+	var st: Array = data.get("sets", [0, 0])
+	rules.scores[0] = int(sc[0])
+	rules.scores[1] = int(sc[1])
+	rules.sets[0] = int(st[0])
+	rules.sets[1] = int(st[1])
+	rules.current_set = int(data.get("cur_set", 1))
+	rules.phase = int(data.get("phase", MatchRules.Phase.POINT_SCORED)) as MatchRules.Phase
+	_prev_serving_team = rules.serving_team
+	rules.serving_team = int(data.get("srv_team", 0))
+	rules.serving_role = int(data.get("srv_role", 0))
+	_apply_post_point_visuals_and_rewards()
+
+
+func _on_net_event_serve_reset(data: Dictionary) -> void:
+	if not _is_online_client:
+		return
+	var sc: Array = data.get("scores", [0, 0])
+	var st: Array = data.get("sets", [0, 0])
+	rules.scores[0] = int(sc[0])
+	rules.scores[1] = int(sc[1])
+	rules.sets[0] = int(st[0])
+	rules.sets[1] = int(st[1])
+	rules.current_set = int(data.get("cur_set", 1))
+	rules.serving_team = int(data.get("srv_team", 0))
+	rules.serving_role = int(data.get("srv_role", 0))
+	rules.phase = MatchRules.Phase.SERVE
+	rules.is_serve_flight = false
+	_setup_serve_positions()
+	hud.update_scoreboard(rules, _local_team)
+	_refresh_drama_and_jumbotron()
+	if rules.serving_team == _local_team and hud != null:
+		hud.flash_toast("LƯỢT BẠN PHÁT CẦU!", 1.10, UIPalette.ACCENT_CYAN)
+
+
+func _on_net_event_chill_applied(target_player_id: int, duration: float) -> void:
+	if not _is_online_client:
+		return
+	var p: PlayerUnit = _players_by_id.get(target_player_id, null)
+	if p != null:
+		p.set_chill_slow(duration)
+		var sk := HeroSkillDB.get_skill_by_id(&"glacier_freeze")
+		SwingVFX.spawn_mirage_ring(self, p.global_position + Vector3(0.0, 0.5, 0.0), sk["primary_color"] as Color, sk["accent_color"] as Color)
+
+
+func _on_net_event_portal_warped(entry_pos: Vector3, exit_pos: Vector3) -> void:
+	if not _is_online_client:
+		return
+	shuttle.apply_portal_warp_client(exit_pos)
+	_on_shuttle_portal_warped(entry_pos, exit_pos)
+
+
+func _on_net_event_status_applied(target_player_id: int, status_kind: StringName, duration: float) -> void:
+	if not _is_online_client:
+		return
+	var p: PlayerUnit = _players_by_id.get(target_player_id, null)
+	if p == null:
+		return
+	match status_kind:
+		&"overdrive":
+			p.set_overdrive(duration)
+			SkillDomainVFX.attach_overdrive_aura(p, duration)
+		&"dash_lock":
+			p.set_dash_locked(duration)
+		&"time_slow":
+			p.set_time_slow(duration)
+		&"haste":
+			p.set_haste(duration)
+
+
+func _on_online_ping_updated(ping_ms: int) -> void:
+	if online_match and hud != null:
+		hud.update_online_ping(ping_ms)
+
+
+func _on_online_peer_left(peer_name: String) -> void:
+	if not online_match:
+		return
+	hud.flash_toast("%s ĐÃ RỜI TRẬN!" % peer_name.to_upper(), 2.8, Color(1.0, 0.42, 0.36))
+	# Prevent frozen dead matches when opponent or host disconnects in 1v1!
+	if not _is_dedicated_host and hud != null and not hud.is_result_open():
+		var is_host_drop := peer_name == "Chủ phòng" or peer_name == "Máy chủ Online" or _is_online_client
+		if mode != null and (not mode.is_doubles() or is_host_drop):
+			_abort_cinematic()
+			Engine.time_scale = 1.0
+			if rules != null:
+				rules.phase = MatchRules.Phase.MATCH_OVER
+			hud.show_match_result({
+				"won": not is_host_drop,
+				"sets_home": rules.sets[_local_team] if rules != null else 0,
+				"sets_away": rules.sets[1 - _local_team] if rules != null else 0,
+				"score_home": rules.scores[_local_team] if rules != null else 0,
+				"score_away": rules.scores[1 - _local_team] if rules != null else 0,
+				"smashes": _smashes_count,
+				"perfects": _perfect_hits,
+				"max_rally": _max_rally_hits,
+				"skills": _skills_used,
+				"peak_speed": _peak_speed_kmh,
+				"coins_gain": 25 if is_host_drop else 60,
+				"xp_gain": 30 if is_host_drop else 75,
+				"is_tournament": false,
+				"is_champion": false,
+				"is_online": true,
+			})
 
 
 func _on_reset_pressed() -> void:
+	if online_match:
+		return
 	GameBus.ui_clicked.emit()
+	_abort_cinematic()
 	if practice_mode:
 		_setup_practice()
 		return
 	rules.start_serve()
 	_setup_serve_positions()
-	hud.update_scoreboard(rules)
+	hud.update_scoreboard(rules, _local_team)

@@ -5,7 +5,10 @@ extends RefCounted
 const ACTION_CLEAR: int = 1 << 0   # LMB / J (ground = Clear, mid-air = Jump Smash!)
 const ACTION_DROP: int = 1 << 1    # RMB / K (ground = Drop, mid-air = Jump Drop Slice!)
 const ACTION_SMASH: int = 1 << 2   # Bot / Mobile 1-tap Jump Smash shortcut
-const ACTION_JUMP: int = 1 << 3    # Space = pure athletic Jump ONLY (click LMB/RMB in mid-air to strike!)
+const ACTION_JUMP: int = 1 << 3    # Space = athletic Jump (click LMB/RMB in mid-air to strike!)
+const ACTION_SKILL: int = 1 << 4   # Q / E / MMB = Hero Cinematic Ultimate Skill!
+const ACTION_DASH: int = 1 << 5    # Left Shift = Quick Athletic Dash / Diving Save Lunge!
+const ACTION_FOCUS: int = 1 << 6   # Hold F / C = Tactical Zone Focus (Bullet-Time Reflex!)
 
 var tick: int = 0
 var move_xz: Vector2 = Vector2.ZERO
@@ -19,7 +22,7 @@ func has_action(flag: int) -> bool:
 
 
 func clear_edges() -> void:
-	action_bits &= ~(ACTION_CLEAR | ACTION_DROP | ACTION_SMASH | ACTION_JUMP)
+	action_bits &= ~(ACTION_CLEAR | ACTION_DROP | ACTION_SMASH | ACTION_JUMP | ACTION_SKILL | ACTION_DASH)
 
 
 func to_bytes() -> PackedByteArray:

@@ -18,6 +18,7 @@ extends RefCounted
 enum Phase { SERVE, RALLY, POINT_SCORED, SET_OVER, MATCH_OVER }
 
 const LINE_TOLERANCE: float = 0.09 # BWF Law 1.5: shuttle touching line is IN
+const SERVE_FOOT_MARGIN: float = 0.38 # Keeps athlete shoes & ring 100% inside lines during SERVE (BWF Law 9.1.2)
 
 var mode: MatchModeData
 var physics: BadmintonPhysics
@@ -154,6 +155,42 @@ func get_valid_serve_box() -> Dictionary:
 	}
 
 
+func get_player_serve_box(team: int, role: int, inset: float = SERVE_FOOT_MARGIN) -> Dictionary:
+	# Official BWF Laws 9.1.2, 10.1, 11.1:
+	# - Server & diagonal Receiver must stay strictly inside their respective service courts without touching lines!
+	# - Non-serving / non-receiving Doubles partner must stay inside their own half-court boundaries!
+	var is_srv := (team == serving_team and role == serving_role)
+	var is_rec := (team == (1 - serving_team) and role == receiving_role)
+	var w := mode.get_serve_half_width()
+
+	if is_srv or is_rec:
+		var side := get_serve_court_side()
+		var x_sign := get_world_x_sign(team, side)
+		var z_near := MatchModeData.SHORT_SERVICE_LINE + inset
+		var z_far := mode.get_serve_back_z() - inset
+		var x_min := inset if x_sign > 0.0 else -(w - inset)
+		var x_max := (w - inset) if x_sign > 0.0 else -inset
+		var z_min := z_near if team == 0 else -z_far
+		var z_max := z_far if team == 0 else -z_near
+		return {"x_min": x_min, "x_max": x_max, "z_min": z_min, "z_max": z_max, "is_service_box": true}
+
+	# Doubles partner: free within own half-court inside outer court lines (never out of bounds during serve!)
+	var p_w := mode.court_half_width - inset
+	var p_z_near := 0.72
+	var p_z_far := mode.court_half_length - inset
+	return {
+		"x_min": -p_w,
+		"x_max": p_w,
+		"z_min": p_z_near if team == 0 else -p_z_far,
+		"z_max": p_z_far if team == 0 else -p_z_near,
+		"is_service_box": false,
+	}
+
+
+func get_server_standing_box() -> Dictionary:
+	return get_player_serve_box(serving_team, serving_role)
+
+
 func on_serve_launched(team: int) -> void:
 	phase = Phase.RALLY
 	is_serve_flight = true
@@ -197,7 +234,16 @@ func _classify_serve_landing(ground_pos: Vector3) -> StringName:
 	return &"IN"
 
 
-func on_shuttle_grounded(ground_pos: Vector3) -> void:
+func on_shuttle_under_net() -> void:
+	# BWF Law 13.3.2: Shuttle fails to pass over the net (passes under net) -> immediate fault!
+	if phase != Phase.RALLY:
+		return
+	var fault_team := last_hitter_team if last_hitter_team >= 0 else serving_team
+	is_serve_flight = false
+	_award_point(1 - fault_team, "DƯỚI LƯỚI")
+
+
+func on_shuttle_grounded(ground_pos: Vector3, hit_net: bool = false) -> void:
 	if phase != Phase.RALLY:
 		return
 
@@ -226,7 +272,8 @@ func on_shuttle_grounded(ground_pos: Vector3) -> void:
 
 	if not in_court:
 		var winner := 1 - last_hitter_team if last_hitter_team >= 0 else (1 - landed_side)
-		_award_point(winner, "OUT")
+		var out_reason := "LƯỚI" if (hit_net and landed_side == last_hitter_team) else "OUT"
+		_award_point(winner, out_reason)
 		return
 
 	var winner_in := 1 - landed_side
@@ -270,3 +317,32 @@ func _award_point(winner_team: int, reason: String) -> void:
 	else:
 		phase = Phase.POINT_SCORED
 		phase_timer = 1.05
+
+
+func get_drama_state() -> Dictionary:
+	if phase == Phase.SET_OVER or phase == Phase.MATCH_OVER:
+		return {"kind": &"none", "team": -1, "label": ""}
+	var s0 := scores[0]
+	var s1 := scores[1]
+	var ptw := mode.points_to_win
+	var cap := mode.max_point_cap
+	# Sudden-death cap point (e.g. 29-29 -> next point wins!)
+	if s0 == cap - 1 and s1 == cap - 1:
+		var is_mp := sets[0] >= mode.sets_to_win - 1 or sets[1] >= mode.sets_to_win - 1
+		return {"kind": &"match_point" if is_mp else &"set_point", "team": -1, "label": "🔥 ĐIỂM QUYẾT ĐỊNH!" if is_mp else "🔥 SUDDEN DEATH!"}
+	# Deuce (tied at points_to_win - 1 or higher!)
+	if s0 == s1 and s0 >= ptw - 1:
+		return {"kind": &"deuce", "team": -1, "label": "⚡ DEUCE %d - %d!" % [s0, s1]}
+	# Check if either team is 1 point from winning this set / match!
+	for t: int in [0, 1]:
+		var my_s := scores[t]
+		var op_s := scores[1 - t]
+		var next_wins := (my_s + 1 >= cap) or (my_s + 1 >= ptw and (my_s + 1 - op_s) >= mode.win_by_margin)
+		if next_wins:
+			var is_match_pt := sets[t] >= mode.sets_to_win - 1
+			return {
+				"kind": &"match_point" if is_match_pt else &"set_point",
+				"team": t,
+				"label": "🏆 MATCH POINT!" if is_match_pt else "🔥 SET POINT!",
+			}
+	return {"kind": &"none", "team": -1, "label": ""}

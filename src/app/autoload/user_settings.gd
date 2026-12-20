@@ -3,14 +3,26 @@ extends Node
 signal settings_changed
 
 const SETTINGS_PATH := "user://badminton_settings.cfg"
+const STALE_TEST_URLS: Array[String] = [
+	"ws://127.0.0.1:8089/ws",
+	"ws://127.0.0.1:8080/ws",
+	"ws://localhost:8089/ws",
+	"ws://localhost:8080/ws",
+]
 
 var last_mode_id: StringName = &"1v1"
+var ai_difficulty: String = "normal" # "easy" | "normal" | "pro"
+var match_points: int = 11           # 7 (Nhanh) | 11 (Arcade) | 21 (Chuẩn BWF)
 var sfx_enabled: bool = true
-var master_volume: float = 0.65
-var sfx_volume: float = 0.85
-var crowd_volume: float = 0.60
+var master_volume: float = 0.72
+var sfx_volume: float = 0.90
+var crowd_volume: float = 0.58
+var voice_volume: float = 0.92
+var commentary_enabled: bool = true
 var haptics_enabled: bool = true
-var api_base_url: String = "http://127.0.0.1:8001"
+var graphics_quality: String = "auto" # "auto" | "high" | "smooth"
+var api_base_url: String = "http://127.0.0.1:8765"
+var online_relay_url: String = "ws://127.0.0.1:8765/ws"
 var device_id: String = ""
 
 
@@ -27,29 +39,134 @@ func _generate_device_id() -> String:
 	return "bm-dev-%08x-%08x" % [rng.randi(), Time.get_unix_time_from_system()]
 
 
+func _read_first_url_line(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	for raw_line: String in f.get_as_text().split("\n"):
+		var line := raw_line.strip_edges()
+		if line != "" and not line.begins_with("#"):
+			return line
+	return ""
+
+
+func is_smooth_graphics() -> bool:
+	if graphics_quality == "smooth":
+		return true
+	if graphics_quality == "high":
+		return false
+	return PlatformProfile.is_web() or PlatformProfile.is_mobile()
+
+
+func get_default_relay_url() -> String:
+	# 1. On Web/HTML5 builds, ALWAYS default to the exact hosting origin (works through any domain/Cloudflare/Render!)
+	if PlatformProfile.is_web():
+		var origin := str(JavaScriptBridge.eval("window.location.origin"))
+		if origin.begins_with("https://"):
+			return "wss://" + origin.substr(8) + "/ws"
+		if origin.begins_with("http://"):
+			return "ws://" + origin.substr(7) + "/ws"
+	# 2. External editable online_server.txt next to BadmintonPro.exe (instant server URL update without rebuilding!)
+	var exe_dir := OS.get_executable_path().get_base_dir()
+	var ext_url := _read_first_url_line(exe_dir.path_join("online_server.txt"))
+	if ext_url != "":
+		return ext_url
+	# 3. Baked project default (shared by PC, Android APK, and Editor so ALL devices hit the same Global Online Server!)
+	var baked_url := _read_first_url_line("res://data/online_server_default.txt")
+	if baked_url != "":
+		return baked_url
+	return "ws://127.0.0.1:8765/ws"
+
+
+func get_fallback_relay_urls(primary_url: String = "") -> Array[String]:
+	var out: Array[String] = []
+	var candidates: Array[String] = []
+	if primary_url.strip_edges() != "":
+		candidates.append(primary_url.strip_edges())
+	if online_relay_url.strip_edges() != "":
+		candidates.append(online_relay_url.strip_edges())
+	candidates.append(get_default_relay_url())
+	if not PlatformProfile.is_web():
+		candidates.append("ws://127.0.0.1:8765/ws")
+	for c: String in candidates:
+		if c != "" and not (c in STALE_TEST_URLS) and not out.has(c):
+			out.append(c)
+	return out
+
+
+func _derive_http(ws_url: String) -> String:
+	var s := ws_url.strip_edges()
+	if s.ends_with("/ws"):
+		s = s.substr(0, s.length() - 3)
+	if s.begins_with("wss://"):
+		return "https://" + s.substr(6)
+	if s.begins_with("ws://"):
+		return "http://" + s.substr(5)
+	return s
+
+
 func load_settings() -> void:
+	var default_ws := get_default_relay_url()
+	var default_http := _derive_http(default_ws)
+	online_relay_url = default_ws
+	api_base_url = default_http
 	var cfg := ConfigFile.new()
 	if cfg.load(SETTINGS_PATH) != OK:
 		return
 	last_mode_id = StringName(str(cfg.get_value("prefs", "last_mode_id", "1v1")))
+	var diff := str(cfg.get_value("prefs", "ai_difficulty", "normal"))
+	ai_difficulty = diff if diff in ["easy", "normal", "pro"] else "normal"
+	var pts := int(cfg.get_value("prefs", "match_points", 11))
+	match_points = pts if pts in [7, 11, 21] else 11
 	sfx_enabled = bool(cfg.get_value("prefs", "sfx_enabled", true))
-	master_volume = clampf(float(cfg.get_value("prefs", "master_volume", 0.65)), 0.0, 1.0)
-	sfx_volume = clampf(float(cfg.get_value("prefs", "sfx_volume", 0.85)), 0.0, 1.0)
-	crowd_volume = clampf(float(cfg.get_value("prefs", "crowd_volume", 0.60)), 0.0, 1.0)
+	master_volume = clampf(float(cfg.get_value("prefs", "master_volume", 0.72)), 0.0, 1.0)
+	sfx_volume = clampf(float(cfg.get_value("prefs", "sfx_volume", 0.90)), 0.0, 1.0)
+	crowd_volume = clampf(float(cfg.get_value("prefs", "crowd_volume", 0.58)), 0.0, 1.0)
+	voice_volume = clampf(float(cfg.get_value("prefs", "voice_volume", 0.92)), 0.0, 1.0)
+	commentary_enabled = bool(cfg.get_value("prefs", "commentary_enabled", true))
 	haptics_enabled = bool(cfg.get_value("prefs", "haptics_enabled", true))
-	api_base_url = str(cfg.get_value("net", "api_base_url", "http://127.0.0.1:8001"))
+	var gq := str(cfg.get_value("prefs", "graphics_quality", "auto"))
+	graphics_quality = gq if gq in ["auto", "high", "smooth"] else "auto"
 	device_id = str(cfg.get_value("auth", "device_id", ""))
+
+	# Smart Auto-Heal:
+	# - If external online_server.txt or a fresh baked default URL changed (e.g. new release/tunnel), adopt it automatically!
+	# - Never get stuck on stale test ports (8089/8080) or dead localhost on exported/web builds!
+	var saved_ws := str(cfg.get_value("net", "online_relay_url", "")).strip_edges()
+	var saved_default := str(cfg.get_value("net", "last_default_relay_url", "")).strip_edges()
+	var should_heal := (
+		saved_ws == ""
+		or (saved_ws in STALE_TEST_URLS)
+		or (PlatformProfile.is_web())
+		or (saved_default != default_ws and default_ws != "ws://127.0.0.1:8765/ws")
+	)
+	if should_heal:
+		online_relay_url = default_ws
+		api_base_url = default_http
+		save_settings()
+	else:
+		online_relay_url = saved_ws
+		api_base_url = _derive_http(saved_ws)
 
 
 func save_settings() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("prefs", "last_mode_id", String(last_mode_id))
+	cfg.set_value("prefs", "ai_difficulty", ai_difficulty)
+	cfg.set_value("prefs", "match_points", match_points)
 	cfg.set_value("prefs", "sfx_enabled", sfx_enabled)
 	cfg.set_value("prefs", "master_volume", master_volume)
 	cfg.set_value("prefs", "sfx_volume", sfx_volume)
 	cfg.set_value("prefs", "crowd_volume", crowd_volume)
+	cfg.set_value("prefs", "voice_volume", voice_volume)
+	cfg.set_value("prefs", "commentary_enabled", commentary_enabled)
 	cfg.set_value("prefs", "haptics_enabled", haptics_enabled)
+	cfg.set_value("prefs", "graphics_quality", graphics_quality)
 	cfg.set_value("net", "api_base_url", api_base_url)
+	cfg.set_value("net", "online_relay_url", online_relay_url)
+	cfg.set_value("net", "last_default_relay_url", get_default_relay_url())
 	cfg.set_value("auth", "device_id", device_id)
 	cfg.save(SETTINGS_PATH)
 	settings_changed.emit()

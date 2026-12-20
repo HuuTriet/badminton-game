@@ -15,3 +15,14 @@ venv/
 .DS_Store
 Thumbs.db
 *.log
+*.keystore
+*.jks
+*.db
+*.sqlite*
+
+# Large binary build outputs (distributed via GitHub Releases, keep dist/web/ for Cloud Docker!)
+dist/windows/
+dist/android/
+dist/web/*.import
+releases/
+backend/online_server/data/

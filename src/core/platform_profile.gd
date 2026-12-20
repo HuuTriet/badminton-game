@@ -1,8 +1,7 @@
 class_name PlatformProfile
 extends RefCounted
 
-# Clean single-source platform switch so 1 shared codebase serves pure PC & pure Mobile builds
-# without mixing touch UI or mouse reticle logic between targets.
+# Universal cross-platform detector supporting Windows, macOS, Linux, Android, iOS, AND Web Browsers (Mobile & Desktop)!
 
 enum Mode { PC, MOBILE }
 
@@ -18,7 +17,9 @@ static func resolve_mode() -> Mode:
 			return Mode.MOBILE
 		if arg == "--platform=pc":
 			return Mode.PC
-	if OS.has_feature("android") or OS.has_feature("ios"):
+	if OS.has_feature("android") or OS.has_feature("ios") or OS.has_feature("web_android") or OS.has_feature("web_ios"):
+		return Mode.MOBILE
+	if OS.has_feature("web") and DisplayServer.is_touchscreen_available():
 		return Mode.MOBILE
 	return Mode.PC
 
@@ -31,5 +32,11 @@ static func is_pc() -> bool:
 	return resolve_mode() == Mode.PC
 
 
+static func is_web() -> bool:
+	return OS.has_feature("web")
+
+
 static func profile_name() -> String:
+	if is_web():
+		return "web_mobile" if is_mobile() else "web_pc"
 	return "mobile" if is_mobile() else "pc"
